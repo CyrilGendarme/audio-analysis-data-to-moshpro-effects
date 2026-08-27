@@ -7,7 +7,7 @@ import importlib.util
 from pathlib import Path
 from typing import Dict, List, Any
 
-from .types import EventTrigger, AudioDataMapping, Tonality
+from src.types import EventTrigger, AudioDataMapping, Tonality, EventEnvelope
 
 logger = logging.getLogger(__name__)
 
@@ -116,22 +116,62 @@ class ConfigLoader:
         return mappings
 
     @staticmethod
+    def load_envelopes_from_config(config_data: Dict[str, Any]) -> List[EventEnvelope]:
+        """
+        Extract EventEnvelope objects from config data.
+
+        Args:
+            config_data: Dictionary with envelope definitions
+
+        Returns:
+            List of EventEnvelope objects
+        """
+        envelopes = []
+
+        # Handle both list and dict formats
+        if isinstance(config_data.get("EVENT_ENVELOPES"), list):
+            envelope_list = config_data["EVENT_ENVELOPES"]
+        elif isinstance(config_data.get("EVENT_ENVELOPES"), dict):
+            envelope_list = config_data["EVENT_ENVELOPES"].values()
+        else:
+            return envelopes
+
+        for envelope_data in envelope_list:
+            if isinstance(envelope_data, EventEnvelope):
+                envelopes.append(envelope_data)
+                logger.debug(f"Loaded envelope: {envelope_data.event_type} → {envelope_data.effect.effect_name}")
+            elif isinstance(envelope_data, dict):
+                try:
+                    envelope = EventEnvelope(**envelope_data)
+                    envelopes.append(envelope)
+                    logger.debug(f"Loaded envelope: {envelope.event_type} → {envelope.effect.effect_name}")
+                except TypeError as e:
+                    logger.error(f"Invalid envelope config: {e}")
+
+        return envelopes
+
+    @staticmethod
     def load_visual_effects_config(config_name: str, base_path: str = "visual_effects_configs") -> Dict[str, Any]:
         """
         Load visual effects configuration for all tiers.
 
-        Supports both new AudioDataMapping format (MAPPINGS) and legacy EventTrigger format (TRIGGERS).
+        Supports:
+        - New AudioDataMapping format (MAPPINGS) for continuous audio data effects
+        - Legacy EventTrigger format (TRIGGERS) for backwards compatibility
+        - EventEnvelope format (EVENT_ENVELOPES) for event-driven pulse/impact effects
 
         Args:
             config_name: Configuration name (folder name)
             base_path: Base path to configs
 
         Returns:
-            Dictionary mapping tier name to list of mappings or triggers
+            Dictionary with tier names as keys, plus "__envelopes__" for all event envelopes.
+            Each tier contains triggers/mappings in the format: {"type": "mappings"/"triggers", "data": [...]}
         """
         config_path = Path(base_path) / config_name
         tiers = ["fast", "medium", "slow", "bpm_beat"]
         result = {}
+        all_envelopes = []
 
         for tier in tiers:
             tier_file = config_path / f"{tier}.py"
@@ -139,26 +179,34 @@ class ConfigLoader:
                 try:
                     config_data = ConfigLoader.load_python_module(str(tier_file))
                     
-                    # Prefer new MAPPINGS format over legacy TRIGGERS
+                    # Load EVENT_ENVELOPES (event-driven effects)
+                    envelopes = ConfigLoader.load_envelopes_from_config(config_data)
+                    all_envelopes.extend(envelopes)
+                    if envelopes:
+                        logger.info(f"Loaded {len(envelopes)} event envelopes from {tier_file}")
+                    
+                    # Load MAPPINGS (continuous audio data effects)
                     if "MAPPINGS" in config_data and config_data["MAPPINGS"]:
                         mappings = ConfigLoader.load_mappings_from_config(config_data)
                         result[tier] = {"type": "mappings", "data": mappings}
                         logger.info(f"Loaded {len(mappings)} mappings from {tier_file}")
+                    # Load TRIGGERS (legacy format for backwards compatibility)
                     elif "TRIGGERS" in config_data and config_data["TRIGGERS"]:
                         triggers = ConfigLoader.load_triggers_from_config(config_data)
                         result[tier] = {"type": "triggers", "data": triggers}
                         logger.info(f"Loaded {len(triggers)} triggers from {tier_file}")
                     else:
-                        logger.warning(f"No MAPPINGS or TRIGGERS found in {tier_file}")
                         result[tier] = {"type": "empty", "data": []}
                         
                 except Exception as e:
                     logger.error(f"Failed to load {tier_file}: {e}")
                     result[tier] = {"type": "error", "data": []}
             else:
-                logger.warning(f"Tier config not found: {tier_file}")
+                logger.debug(f"Tier config not found: {tier_file}")
                 result[tier] = {"type": "missing", "data": []}
 
+        # Store envelopes under special key
+        result["__envelopes__"] = all_envelopes
         return result
 
     @staticmethod

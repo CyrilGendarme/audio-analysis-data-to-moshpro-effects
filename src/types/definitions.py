@@ -1,8 +1,8 @@
 """Data structures for audio analysis and MIDI output."""
 
 from dataclasses import dataclass, field
-from typing import Optional, List, Dict, Any
 from enum import Enum
+from typing import Any, Dict, List, Optional
 
 
 class AnalysisTier(Enum):
@@ -11,17 +11,39 @@ class AnalysisTier(Enum):
     MEDIUM = "medium"
     SLOW = "slow"
     BPM = "bpm_estimates"
+    EVENTS = "events"
+
+
+@dataclass
+class EventFeatures:
+    """Event-driven features that trigger instant actions (e.g., onsets, beats).
+    
+    These are discrete events that should trigger envelope/pulse effects:
+    - onset_detected: Triggered on percussive attack
+    - beat_detected: Triggered on detected beat
+    
+    Each event can control effects via envelopes that sweep from min→max→min
+    over a configured duration, creating pulse/impact effects.
+    """
+    timestamp_s: float
+    onset_detected: bool  # Event: percussive onset detected
+    beat_detected: bool   # Event: musical beat detected
 
 
 @dataclass
 class FastFeatures:
-    """Fast analysis features (~10Hz)."""
+    """Fast analysis features (~10Hz).
+    
+    Note: onset_detected and beat_detected are included for backward compatibility with the API.
+    New code should use EventFeatures.onset_detected/beat_detected for event-driven processing.
+    """
     timestamp_s: float
-    onset_detected: bool
     onset_strength: float  # 0-1
     is_percussive_peak: bool
     percussive_peak_strength: float  # 0-1
     raw_energy: float  # 0-1
+    onset_detected: Optional[bool] = None  # Deprecated: use EventFeatures.onset_detected
+    beat_detected: Optional[bool] = None  # Deprecated: use EventFeatures.beat_detected
 
 
 @dataclass
@@ -33,6 +55,8 @@ class MediumFeatures:
     high_energy: float  # 0-1, 4000-20000Hz
     bass_energy_delta: float
     overall_energy_delta: float
+    onset_detected: Optional[bool] = None  # Deprecated: use EventFeatures.onset_detected
+    beat_detected: Optional[bool] = None  # Deprecated: use EventFeatures.beat_detected
 
 
 @dataclass
@@ -50,8 +74,6 @@ class SlowFeatures:
     spectral_density_high: float
     detected_key: Optional[str]
     key_confidence: float
-    onset_detected: bool
-    beat_detected: bool
     beat_confidence: float
     estimated_bpm: Optional[float]
     beat_stability: float
@@ -61,6 +83,8 @@ class SlowFeatures:
     band_bass_envelope: Optional[List[float]] = None
     band_mid_envelope: Optional[List[float]] = None
     band_high_envelope: Optional[List[float]] = None
+    onset_detected: Optional[bool] = None  # Deprecated: use EventFeatures.onset_detected
+    beat_detected: Optional[bool] = None  # Deprecated: use EventFeatures.beat_detected
 
 
 @dataclass
@@ -84,6 +108,7 @@ class BPMConsensus:
 @dataclass
 class AudioAnalysisFrame:
     """Complete audio analysis frame from the API."""
+    events: Optional[EventFeatures] = None  # Event-driven triggers (onsets, beats)
     fast: Optional[FastFeatures] = None
     medium: Optional[MediumFeatures] = None
     slow: Optional[SlowFeatures] = None
@@ -93,6 +118,10 @@ class AudioAnalysisFrame:
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "AudioAnalysisFrame":
         """Parse frame from API response."""
+        events = None
+        if data.get("events"):
+            events = EventFeatures(**data["events"])
+
         fast = None
         if data.get("fast"):
             fast = FastFeatures(**data["fast"])
@@ -115,12 +144,41 @@ class AudioAnalysisFrame:
             bpm_consensus = BPMConsensus(**data["bpm_consensus"])
 
         return cls(
+            events=events,
             fast=fast,
             medium=medium,
             slow=slow,
             bpm_estimates=bpm_estimates,
             bpm_consensus=bpm_consensus
         )
+
+
+@dataclass
+class EventEnvelope:
+    """Configuration for event-triggered envelope effects.
+    
+    When an event occurs (onset_detected or beat_detected), the associated
+    effect sweeps from min_value → max_value → min_value over the specified
+    duration, creating a pulse or impact effect.
+    
+    Example:
+        EventEnvelope(
+            event_type="onset",  # "onset" or "beat"
+            effect=MoshProEffect(effect_name="Impact", channel=2, midi_code=50),
+            min_value=0,      # Starting MIDI value
+            max_value=127,    # Peak MIDI value
+            duration_ms=200,  # Total time: 0→127→0
+        )
+    
+    With duration_ms=200:
+    - 0-100ms: ramp from min_value to max_value
+    - 100-200ms: ramp from max_value back to min_value
+    """
+    event_type: str  # "onset" or "beat"
+    effect: 'MoshProEffect'  # Effect to control
+    min_value: int = 0        # Resting MIDI value (0-127)
+    max_value: int = 127      # Peak MIDI value (0-127)
+    duration_ms: float = 100  # Total envelope duration in milliseconds
 
 
 @dataclass

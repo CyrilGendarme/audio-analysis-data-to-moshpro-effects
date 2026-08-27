@@ -14,8 +14,9 @@ import re
 
 import mido
 
-from .types import MoshProEffect
-from . import available_moshpro_effects
+from src.types import MoshProEffect
+from src.effects import get_all_channel_code_pairs
+from src.effects import available as available_moshpro_effects
 
 
 def get_midi_output_matching_regex(regex_pattern: str) -> Optional[str]:

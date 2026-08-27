@@ -1,13 +1,14 @@
 """State machine for consuming audio analysis frames and generating MIDI."""
 
 import logging
-from typing import Callable, Optional, Dict, List
+from typing import Callable, Optional, Dict, List, Tuple
 from enum import Enum
 
-from .types import AudioAnalysisFrame, EventTrigger, MIDIEvent
-from .midi_mapper import MIDIMapper
-from .midi_generator import MIDIGenerator
-from .tonality_mapper import TonalityMapper
+from src.types import AudioAnalysisFrame, EventTrigger, MIDIEvent
+from src.effects import MIDIMapper
+from src.midi import MIDIGenerator
+from src.audio import TonalityMapper
+from src.config import RandomProgressiveEffectManager
 
 logger = logging.getLogger(__name__)
 
@@ -30,11 +31,17 @@ class AudioAnalysisStateMachine:
     3. LISTENING -> receive frame -> PROCESSING
     """
 
+    # MIDI CC for hue control (MoshPro HUE_CYCLE_HUE effect)
+    HUE_CONTROL_CC = 26
+    # MIDI channel for hue control
+    HUE_CONTROL_CHANNEL = 0
+
     def __init__(
         self,
         midi_generator: MIDIGenerator,
         triggers_config: Dict[str, List[EventTrigger]],
         on_event_callback: Optional[Callable[[List[MIDIEvent]], None]] = None,
+        random_effect_manager: Optional[RandomProgressiveEffectManager] = None,
     ):
         """
         Initialize state machine.
@@ -43,21 +50,90 @@ class AudioAnalysisStateMachine:
             midi_generator: MIDI output generator
             triggers_config: Dict mapping tier names to trigger lists
             on_event_callback: Called when MIDI events are generated
+            random_effect_manager: Optional manager for random progressive effects
         """
         self.midi_generator = midi_generator
         self.triggers_config = triggers_config
         self.on_event_callback = on_event_callback
+        self.random_effect_manager = random_effect_manager
         self.state = StateMachineState.IDLE
         self.last_frame: Optional[AudioAnalysisFrame] = None
-        self.frame_count = 0
         self.last_key: Optional[str] = None
+        self.current_hue: Optional[float] = None  # 0-1 hue value
         self.active_notes: Dict[int, int] = {}  # note -> velocity mapping
+
+    @staticmethod
+    def rgb_to_hue(rgb: Tuple[int, int, int]) -> float:
+        """
+        Convert RGB color to HSV hue value (0-1).
+
+        Args:
+            rgb: RGB tuple (0-255, 0-255, 0-255)
+
+        Returns:
+            Hue value in range [0, 1)
+        """
+        r, g, b = [x / 255.0 for x in rgb]
+        max_val = max(r, g, b)
+        min_val = min(r, g, b)
+        delta = max_val - min_val
+
+        if delta == 0:
+            hue = 0.0
+        elif max_val == r:
+            hue = ((g - b) / delta) % 6
+        elif max_val == g:
+            hue = (b - r) / delta + 2
+        else:  # max_val == b
+            hue = (r - g) / delta + 4
+
+        hue = hue / 6.0
+        return hue
 
     def transition(self, new_state: StateMachineState):
         """Transition to new state."""
         if self.state != new_state:
             logger.debug(f"State transition: {self.state.value} -> {new_state.value}")
             self.state = new_state
+
+    def _get_triggers_for_tier(self, tier: str) -> List[EventTrigger]:
+        """
+        Extract triggers from tier configuration.
+
+        Handles both new format {"type": "triggers"/"mappings", "data": [...]}
+        and legacy format [triggers/mappings].
+
+        Args:
+            tier: Tier name ("fast", "medium", "slow", "bpm_beat")
+
+        Returns:
+            List of EventTrigger objects
+        """
+        if tier not in self.triggers_config:
+            logger.debug(f"No config for tier: {tier}")
+            return []
+
+        tier_config = self.triggers_config[tier]
+        logger.debug(f"Tier '{tier}' config type: {type(tier_config).__name__}")
+        logger.debug(f"Tier '{tier}' config: {tier_config}")
+
+        # New format: {"type": "...", "data": [...]}
+        if isinstance(tier_config, dict) and "data" in tier_config:
+            data = tier_config["data"]
+            logger.debug(f"Extracted {len(data)} items from tier '{tier}' (new format)")
+            if data:
+                logger.debug(f"First item type: {type(data[0]).__name__}, value: {data[0]}")
+            return data
+
+        # Legacy format: direct list
+        if isinstance(tier_config, list):
+            logger.debug(f"Using {len(tier_config)} items from tier '{tier}' (legacy format)")
+            if tier_config:
+                logger.debug(f"First item type: {type(tier_config[0]).__name__}, value: {tier_config[0]}")
+            return tier_config
+
+        logger.warning(f"Unexpected tier config format for '{tier}': {type(tier_config).__name__}")
+        return []
 
     async def process_frame(self, frame: AudioAnalysisFrame) -> List[MIDIEvent]:
         """
@@ -70,7 +146,6 @@ class AudioAnalysisStateMachine:
             List of generated MIDI events
         """
         self.last_frame = frame
-        self.frame_count += 1
 
         # Transition to processing
         self.transition(StateMachineState.PROCESSING)
@@ -80,20 +155,26 @@ class AudioAnalysisStateMachine:
 
         # Process fast features
         if frame.fast and "fast" in self.triggers_config:
-            fast_events = MIDIMapper.create_midi_events(frame, self.triggers_config["fast"])
-            events.extend(fast_events)
+            fast_triggers = self._get_triggers_for_tier("fast")
+            if fast_triggers:
+                fast_events = MIDIMapper.create_midi_events(frame, fast_triggers)
+                events.extend(fast_events)
 
         # Process medium features
         if frame.medium and "medium" in self.triggers_config:
-            medium_events = MIDIMapper.create_midi_events(frame, self.triggers_config["medium"])
-            events.extend(medium_events)
+            medium_triggers = self._get_triggers_for_tier("medium")
+            if medium_triggers:
+                medium_events = MIDIMapper.create_midi_events(frame, medium_triggers)
+                events.extend(medium_events)
 
         # Process slow features
         if frame.slow and "slow" in self.triggers_config:
-            slow_events = MIDIMapper.create_midi_events(frame, self.triggers_config["slow"])
-            events.extend(slow_events)
+            slow_triggers = self._get_triggers_for_tier("slow")
+            if slow_triggers:
+                slow_events = MIDIMapper.create_midi_events(frame, slow_triggers)
+                events.extend(slow_events)
 
-            # Track key changes
+            # Track key changes and send hue MIDI messages
             if frame.slow.detected_key and frame.slow.detected_key != self.last_key:
                 self.last_key = frame.slow.detected_key
                 tonality = TonalityMapper.get_tonality(self.last_key)
@@ -102,11 +183,25 @@ class AudioAnalysisStateMachine:
                         f"Key changed to {self.last_key}: color={tonality.color}, "
                         f"shape={tonality.shape}"
                     )
+                    # Convert color to hue and send MIDI message
+                    new_hue = self.rgb_to_hue(tonality.color)
+                    hue_event = self._create_hue_event(new_hue)
+                    if hue_event:
+                        events.append(hue_event)
+                        self.current_hue = new_hue
+                        logger.info(f"Tonality hue set to {new_hue:.3f}")
 
         # Process BPM estimates
         if frame.bpm_estimates and "bpm_beat" in self.triggers_config:
-            bpm_events = MIDIMapper.create_midi_events(frame, self.triggers_config["bpm_beat"])
-            events.extend(bpm_events)
+            bpm_triggers = self._get_triggers_for_tier("bpm_beat")
+            if bpm_triggers:
+                bpm_events = MIDIMapper.create_midi_events(frame, bpm_triggers)
+                events.extend(bpm_events)
+
+        # Process random progressive effects
+        if self.random_effect_manager:
+            random_events = self.random_effect_manager.update_from_frame(frame)
+            events.extend(random_events)
 
         # Send all events
         if events:
@@ -138,7 +233,6 @@ class AudioAnalysisStateMachine:
             return {}
 
         stats = {
-            "frame_count": self.frame_count,
             "current_key": self.last_key,
         }
 
@@ -172,11 +266,36 @@ class AudioAnalysisStateMachine:
 
         return stats
 
+    def _create_hue_event(self, hue: float) -> Optional[MIDIEvent]:
+        """
+        Create a MIDI event for hue control.
+
+        Args:
+            hue: Hue value (0-1)
+
+        Returns:
+            MIDIEvent for CC 26 hue control, or None if invalid
+        """
+        if hue < 0 or hue > 1:
+            logger.warning(f"Invalid hue value: {hue}, expected 0-1")
+            return None
+
+        # Map hue (0-1) to CC value (0-127)
+        cc_value = int(round(hue * 127))
+        cc_value = max(0, min(127, cc_value))  # Clamp to valid range
+
+        return MIDIEvent(
+            channel=self.HUE_CONTROL_CHANNEL,
+            control=self.HUE_CONTROL_CC,
+            control_value=cc_value,
+        )
+
     def reset(self):
         """Reset state machine."""
         self.transition(StateMachineState.IDLE)
         self.last_frame = None
         self.last_key = None
+        self.current_hue = None
         self.active_notes = {}
         self.midi_generator.panic()
         logger.info("State machine reset")
@@ -184,3 +303,34 @@ class AudioAnalysisStateMachine:
     def get_state(self) -> str:
         """Get current state name."""
         return self.state.value
+
+    def get_current_hue(self) -> Optional[float]:
+        """
+        Get current hue value.
+
+        Returns:
+            Current hue value (0-1) or None if not set
+        """
+        return self.current_hue
+
+    def get_random_effects_state(self) -> Optional[Dict]:
+        """
+        Get state information about random progressive effects.
+
+        Returns:
+            Dict with random effects state, or None if manager not initialized
+        """
+        if self.random_effect_manager:
+            return self.random_effect_manager.get_state()
+        return None
+
+    def set_random_effects_frequency(self, frequency: float):
+        """
+        Set the trigger frequency for random progressive effects.
+
+        Args:
+            frequency: Probability (0-1) of effect triggering per bar
+        """
+        if self.random_effect_manager:
+            self.random_effect_manager.set_trigger_frequency(frequency)
+            logger.info(f"Random effects trigger frequency set to {frequency:.1%}")

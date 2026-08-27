@@ -1,58 +1,55 @@
 """
-Visual effects configuration - Fast features effects.
+Visual effects configuration for configA - Fast features effects.
 
 Fast features are updated at ~10Hz and include:
-- onset_detected: bool
 - onset_strength: 0-1
 - is_percussive_peak: bool
 - percussive_peak_strength: 0-1
 - raw_energy: 0-1
+
+Event-based effects (triggered by EventFeatures):
+- rgb_shift: on onset (percussive attack detected)
+
+Note: onset_detected has moved to EventFeatures for event-driven envelope effects.
+Envelopes provide pulse/impact responses to discrete events.
 """
 
-from src.types import AudioDataMapping, EffectMapping
-from src.available_moshpro_effects import ONSET_EFFECTS, PERCUSSIVE_EFFECTS, ENERGY_EFFECTS
+from src.effects.available import RGB_SHIFT
+from src.types import (AudioDataMapping, EffectMapping, EventEnvelope,
+                       MoshProEffect)
 
-# Map audio data fields to possible effects
+# ============================================================================
+# Legacy: Map continuous audio data fields to effects (smooth transitions)
+# ============================================================================
 MAPPINGS = [
-    # Onset strength fires when detected (with threshold)
-    AudioDataMapping(
-        analysis_field="fast.onset_strength",
-        possible_effects=[
-            EffectMapping(
-                min_value=0.3,
-                max_value=1.0,
-                effect=ONSET_EFFECTS,
-                threshold=0.3,  # Fire if onset_strength > 0.3
-                randomness=0.1,  # 10% randomness
-            ),
-        ],
-    ),
-    
-    # Percussive peak detection
-    AudioDataMapping(
-        analysis_field="fast.percussive_peak_strength",
-        possible_effects=[
-            EffectMapping(
-                min_value=0.2,
-                max_value=1.0,
-                effect=PERCUSSIVE_EFFECTS,
-                threshold=0.4,
-                randomness=0.05,
-            ),
-        ],
-    ),
-    
-    # Raw energy level controls via CC
-    AudioDataMapping(
-        analysis_field="fast.raw_energy",
-        possible_effects=[
-            EffectMapping(
-                min_value=0.0,
-                max_value=1.0,
-                effect=ENERGY_EFFECTS,
-                randomness=0.02,
-            ),
-        ],
+    # Example: Control RGB Shift based on raw energy (continuous)
+    # Uncomment to use continuous energy-based control alongside events
+    # AudioDataMapping(
+    #     analysis_field="fast.raw_energy",
+    #     possible_effects=[
+    #         EffectMapping(
+    #             min_value=0.2,
+    #             max_value=1.0,
+    #             effect=RGB_SHIFT,
+    #             randomness=0.05,
+    #         ),
+    #     ],
+    # ),
+]
+
+# ============================================================================
+# Event-based: Trigger envelope effects on discrete events (onset, beat)
+# ============================================================================
+EVENT_ENVELOPES = [
+    # RGB Shift pulse on onset detection
+    # When an onset is detected, RGB_SHIFT sweeps from 0→127→0 over 150ms
+    # This creates an "impact" effect synchronized with percussive attacks
+    EventEnvelope(
+        event_type="onset",  # Triggered when onset_detected=True
+        effect=RGB_SHIFT[0],  # The effect to control (first element from list)
+        min_value=0,         # Resting value (no shift)
+        max_value=127,       # Peak value (full shift)
+        duration_ms=150,     # Total duration: 75ms attack + 75ms release
     ),
 ]
 

@@ -4,7 +4,7 @@ A Python application that connects to the **MoshPro audio analysis API**, consum
 
 ## Features
 
-- **WebSocket Receiver**: Real-time connection to MoshPro API at `ws://127.0.0.1:8765/ws`
+- **WebSocket Receiver**: Real-time connection to MoshPro API at `ws://127.0.0.1:8768/ws`
 - **State Machine**: Asynchronous state machine for frame processing and MIDI event generation
 - **MIDI Mapper**: Linear interpolation ("rule of three") with optional randomness for value mapping
 - **Config-Based Triggers**: Define custom events in Python config files
@@ -46,7 +46,7 @@ audio-analysis-data-to-moshpro-effects/
 ### Requirements
 - Python 3.10+
 - Windows/macOS/Linux
-- MoshPro API server running on localhost:8765
+- MoshPro API server running on localhost:8768
 
 ### Setup
 
@@ -72,7 +72,7 @@ python main.py
 export EFFECTS_CONFIG=configA
 export TONALITY_CONFIG=config_1
 export MOSHPRO_API_HOST=127.0.0.1
-export MOSHPRO_API_PORT=8765
+export MOSHPRO_API_PORT=8768
 python main.py
 ```
 
@@ -96,7 +96,7 @@ async def main():
         effects_config="configA",
         tonality_config="config_1",
         api_host="127.0.0.1",
-        api_port=8765,
+        api_port=8768,
     )
     
     # Check available MIDI outputs
@@ -415,13 +415,13 @@ print(f"Interpolated color: {interpolated.color}")
 ### WebSocket Connection Issues
 
 ```
-Error: Failed to connect to ws://127.0.0.1:8765/ws
+Error: Failed to connect to ws://127.0.0.1:8768/ws
 ```
 
 **Solution**: Ensure MoshPro API server is running and listening on the correct host/port:
 ```bash
 # Check if server is accessible
-python -c "import socket; s = socket.socket(); s.connect(('127.0.0.1', 8765)); print('OK')"
+python -c "import socket; s = socket.socket(); s.connect(('127.0.0.1', 8768)); print('OK')"
 ```
 
 ### MIDI Output Not Found
@@ -507,7 +507,7 @@ MIT
 
 ## References
 
-- **MoshPro API**: http://localhost:8765/features (JSON snapshot)
+- **MoshPro API**: http://localhost:8768/features (JSON snapshot)
 - **MIDI Specification**: https://www.midi.org/
 - **Circle of Fifths**: https://en.wikipedia.org/wiki/Circle_of_fifths
 - **websockets**: https://github.com/python-websockets/websockets

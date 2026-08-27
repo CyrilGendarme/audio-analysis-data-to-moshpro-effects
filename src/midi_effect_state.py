@@ -17,8 +17,8 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple, Callable
 from enum import Enum
 
-from .types import MoshProEffect, AudioDataMapping, EffectMapping
-from .midi_generator import MIDIGenerator
+from src.types import MoshProEffect, AudioDataMapping, EffectMapping, EventEnvelope
+from src.midi import MIDIGenerator
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +40,36 @@ class EffectState:
 
 
 @dataclass
+class EventEnvelopePlayback:
+    """Tracks active playback of an event-triggered envelope.
+    
+    Envelopes sweep from min_value → max_value → min_value over duration_ms.
+    """
+    envelope: EventEnvelope  # Configuration for this envelope
+    elapsed_ms: float = 0.0  # Time elapsed since envelope started (milliseconds)
+    phase: str = "attack"  # "attack" (0→max) or "release" (max→0)
+    
+    def get_current_value(self) -> int:
+        """Calculate current MIDI value based on envelope phase and elapsed time."""
+        half_duration = self.envelope.duration_ms / 2.0
+        
+        if self.phase == "attack":
+            # Ramp from min to max over first half of duration
+            progress = min(1.0, self.elapsed_ms / half_duration)
+            value_range = self.envelope.max_value - self.envelope.min_value
+            return int(self.envelope.min_value + progress * value_range)
+        else:  # release
+            # Ramp from max to min over second half of duration
+            progress = min(1.0, (self.elapsed_ms - half_duration) / half_duration)
+            value_range = self.envelope.max_value - self.envelope.min_value
+            return int(self.envelope.max_value - progress * value_range)
+    
+    def is_complete(self) -> bool:
+        """Check if envelope has finished playing."""
+        return self.elapsed_ms >= self.envelope.duration_ms
+
+
+@dataclass
 class AudioDataState:
     """Tracks state for a single audio analysis field."""
     analysis_field: str  # e.g., "fast.onset_strength"
@@ -51,11 +81,13 @@ class MIDIEffectStateManager:
     """
     Manages smooth MIDI value transitions for all effects.
     
-    Updates effects at regular intervals based on their rapidness coefficients.
+    Uses event-based updates triggered by incoming audio frames (WebSocket),
+    eliminating polling delays and reducing latency. Updates are processed
+    when audio data arrives, ensuring immediate responsiveness.
     """
 
     # Configuration constants
-    UPDATE_INTERVAL_MS = 50  # How often to update (in milliseconds)
+    EVENT_BASED_UPDATES = True  # Use event-driven updates instead of polling
     RAPIDNESS_MULTIPLIER = 1.0  # Global multiplier for all rapidness coefficients
     GLOBAL_RANDOMNESS = 0.0  # Global randomness factor (0.0-1.0)
 
@@ -68,8 +100,12 @@ class MIDIEffectStateManager:
         """
         self.midi_generator = midi_generator
         self.audio_data_states: Dict[str, AudioDataState] = {}
-        self.is_running = False
-        self.update_task: Optional[asyncio.Task] = None
+        
+        # Event envelope support
+        self.event_envelopes: Dict[str, List[EventEnvelope]] = {}  # event_type -> [envelopes]
+        self.active_envelopes: List[EventEnvelopePlayback] = []  # Currently playing envelopes
+        
+        logger.info("MIDI Effect State Manager initialized (event-based updates with envelope support)")
 
     def register_audio_field(self, analysis_field: str, mapping: AudioDataMapping):
         """
@@ -82,6 +118,39 @@ class MIDIEffectStateManager:
         if analysis_field not in self.audio_data_states:
             self.audio_data_states[analysis_field] = AudioDataState(analysis_field=analysis_field)
             logger.info(f"Registered audio field: {analysis_field}")
+
+    def register_event_envelope(self, envelope: EventEnvelope):
+        """
+        Register an event envelope configuration.
+        
+        Args:
+            envelope: EventEnvelope defining the trigger and sweep behavior
+        """
+        if envelope.event_type not in self.event_envelopes:
+            self.event_envelopes[envelope.event_type] = []
+        
+        self.event_envelopes[envelope.event_type].append(envelope)
+        logger.info(
+            f"Registered event envelope: {envelope.event_type} → "
+            f"{envelope.effect.effect_name} ({envelope.min_value}→{envelope.max_value} "
+            f"over {envelope.duration_ms}ms)"
+        )
+
+    def trigger_event(self, event_type: str, timestamp_ms: float = 0.0):
+        """
+        Trigger an event and start all associated envelope effects.
+        
+        Args:
+            event_type: Event type ("onset" or "beat")
+            timestamp_ms: Optional timestamp in milliseconds
+        """
+        if event_type not in self.event_envelopes:
+            return
+        
+        for envelope in self.event_envelopes[event_type]:
+            playback = EventEnvelopePlayback(envelope=envelope)
+            self.active_envelopes.append(playback)
+            logger.debug(f"Started envelope: {event_type} → {envelope.effect.effect_name}")
 
     def update_audio_value(
         self,
@@ -208,11 +277,109 @@ class MIDIEffectStateManager:
         result = value + deviation
         return max(0, min(127, result))
 
+    def process_frame_update(self):
+        """
+        Process all effect states and send MIDI messages as needed.
+        
+        Called when a new audio frame arrives (event-driven).
+        Uses the rapidness coefficient to smooth transitions over multiple frames.
+        Each frame is treated as a "tick" for calculating smooth value changes.
+        """
+        if not self.midi_generator.is_connected:
+            return
+
+        for analysis_field, data_state in self.audio_data_states.items():
+            for effect_key, effect_state in data_state.effect_states.items():
+                # Increment tick counter for this effect
+                effect_state.ticks_since_last_send += 1
+                
+                # Check if enough ticks have passed to send next MIDI message
+                if effect_state.ticks_since_last_send >= effect_state.ticks_until_next_send:
+                    if effect_state.current_value != effect_state.goal_value:
+                        # Move value toward goal (smooth transition, 1 unit per send)
+                        if effect_state.current_value < effect_state.goal_value:
+                            effect_state.current_value += 1
+                        else:
+                            effect_state.current_value -= 1
+
+                        # Apply randomness
+                        midi_value = self._apply_randomness(
+                            effect_state.current_value,
+                            effect_state.randomness_factor + self.GLOBAL_RANDOMNESS
+                        )
+
+                        # Send MIDI message
+                        self.midi_generator.send_control_change(
+                            control=effect_state.effect.midi_code,
+                            value=midi_value,
+                            channel=effect_state.effect.channel
+                        )
+
+                        logger.debug(
+                            f"Sent MIDI (event-driven): {effect_state.effect.effect_name} "
+                            f"(ch={effect_state.effect.channel}, cc={effect_state.effect.midi_code}) "
+                            f"value={midi_value} (goal={effect_state.goal_value}) "
+                            f"[frame {effect_state.ticks_since_last_send}/{effect_state.ticks_until_next_send}]"
+                        )
+
+                        # Calculate next send time based on rapidness
+                        effect_state.ticks_until_next_send = self._calculate_ticks_until_next_send(effect_state)
+                        effect_state.ticks_since_last_send = 0
+                    else:
+                        # Reached goal, no more updates needed for this effect
+                        effect_state.ticks_until_next_send = 0
+                        effect_state.ticks_since_last_send = 0
+        
+        # Process active event envelopes
+        self._process_active_envelopes()
+
+    def _process_active_envelopes(self):
+        """
+        Process all active event envelope effects.
+        
+        Envelopes sweep from min→max→min over their configured duration.
+        """
+        envelopes_to_remove = []
+        
+        for idx, playback in enumerate(self.active_envelopes):
+            # Increment elapsed time by one frame
+            playback.elapsed_ms += 1  # Assuming 1 frame = 1ms; adjust if needed
+            
+            # Check if we should transition from attack to release phase
+            if playback.phase == "attack" and playback.elapsed_ms >= playback.envelope.duration_ms / 2.0:
+                playback.phase = "release"
+            
+            # Get current envelope value
+            current_value = playback.get_current_value()
+            
+            # Send MIDI message
+            self.midi_generator.send_control_change(
+                control=playback.envelope.effect.midi_code,
+                value=current_value,
+                channel=playback.envelope.effect.channel
+            )
+            
+            logger.debug(
+                f"Sent envelope MIDI: {playback.envelope.effect.effect_name} "
+                f"(ch={playback.envelope.effect.channel}, cc={playback.envelope.effect.midi_code}) "
+                f"value={current_value} (phase={playback.phase}, elapsed={playback.elapsed_ms:.0f}ms)"
+            )
+            
+            # Check if envelope is complete
+            if playback.is_complete():
+                envelopes_to_remove.append(idx)
+        
+        # Remove completed envelopes (iterate in reverse to avoid index issues)
+        for idx in reversed(envelopes_to_remove):
+            removed = self.active_envelopes.pop(idx)
+            logger.debug(f"Envelope completed: {removed.envelope.effect.effect_name}")
+
     def update(self):
         """
         Update all effect states and send MIDI messages as needed.
 
-        Called at regular intervals (UPDATE_INTERVAL_MS).
+        Called at regular intervals (UPDATE_INTERVAL_MS) for backwards compatibility.
+        With event-based updates, prefer process_frame_update() instead.
         """
         if not self.midi_generator.is_connected:
             return
@@ -258,41 +425,37 @@ class MIDIEffectStateManager:
                     effect_state.ticks_since_last_send += 1
 
     async def start(self):
-        """Start the update loop."""
-        if self.is_running:
-            logger.warning("State manager already running")
-            return
-
-        self.is_running = True
-        self.update_task = asyncio.create_task(self._update_loop())
-        logger.info(f"MIDI Effect State Manager started (update interval: {self.UPDATE_INTERVAL_MS}ms)")
+        """
+        Initialize the state manager.
+        
+        In event-based mode, this is a no-op as updates are triggered by frames.
+        Kept for backwards compatibility.
+        """
+        logger.info("MIDI Effect State Manager ready for event-driven updates (no polling loop)")
 
     async def stop(self):
-        """Stop the update loop."""
-        self.is_running = False
-        if self.update_task:
-            try:
-                await asyncio.wait_for(self.update_task, timeout=5.0)
-            except asyncio.TimeoutError:
-                self.update_task.cancel()
+        """
+        Stop the state manager.
+        
+        In event-based mode, this is a no-op as there's no polling loop.
+        Kept for backwards compatibility.
+        """
         logger.info("MIDI Effect State Manager stopped")
 
-    async def _update_loop(self):
-        """Main update loop."""
-        try:
-            while self.is_running:
-                self.update()
-                await asyncio.sleep(self.UPDATE_INTERVAL_MS / 1000.0)
-        except asyncio.CancelledError:
-            logger.info("Update loop cancelled")
-        except Exception as e:
-            logger.error(f"Error in update loop: {e}")
-            self.is_running = False
-
     def set_update_interval(self, milliseconds: int):
-        """Set the update interval."""
-        self.UPDATE_INTERVAL_MS = max(10, milliseconds)  # Minimum 10ms
-        logger.info(f"Update interval set to {self.UPDATE_INTERVAL_MS}ms")
+        """
+        Set the update interval (deprecated with event-based updates).
+        
+        This method is kept for backwards compatibility but has no effect
+        as the system now uses event-driven updates triggered by audio frames.
+        
+        Args:
+            milliseconds: Previously used for polling interval (now ignored)
+        """
+        logger.warning(
+            f"set_update_interval({milliseconds}ms) is deprecated with event-based updates. "
+            "Use set_rapidness_multiplier() to control transition speed instead."
+        )
 
     def set_rapidness_multiplier(self, multiplier: float):
         """Set the global rapidness multiplier."""

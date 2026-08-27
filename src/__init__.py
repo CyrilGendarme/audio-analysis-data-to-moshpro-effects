@@ -4,8 +4,9 @@ __version__ = "1.0.0"
 __author__ = "Audio Analysis"
 __license__ = "MIT"
 
-from .types import (
+from src.types import (
     AudioAnalysisFrame,
+    EventFeatures,
     FastFeatures,
     MediumFeatures,
     SlowFeatures,
@@ -15,18 +16,21 @@ from .types import (
     EffectMapping,
     AudioDataMapping,
     EventTrigger,
+    EventEnvelope,
     Tonality,
 )
-from .websocket_receiver import WebSocketReceiver
-from .state_machine import AudioAnalysisStateMachine
-from .midi_generator import MIDIGenerator
-from .midi_mapper import MIDIMapper
-from .tonality_mapper import TonalityMapper
-from .config_loader import ConfigLoader
-from .gui_midi_helper import MIDIHelperGUI, launch_gui
+from src.audio import WebSocketReceiver
+from src.audio import AudioAnalysisStateMachine
+from src.midi import MIDIGenerator
+from src.effects import MIDIMapper
+from src.audio import TonalityMapper
+from src.config import ConfigLoader
+from src.gui import MIDIHelperGUI, launch_gui
+from src.gui import EffectsConfigGUI, launch_effects_config_gui
 
 __all__ = [
     "AudioAnalysisFrame",
+    "EventFeatures",
     "FastFeatures",
     "MediumFeatures",
     "SlowFeatures",
@@ -36,6 +40,7 @@ __all__ = [
     "EffectMapping",
     "AudioDataMapping",
     "EventTrigger",
+    "EventEnvelope",
     "Tonality",
     "WebSocketReceiver",
     "AudioAnalysisStateMachine",
@@ -45,4 +50,6 @@ __all__ = [
     "ConfigLoader",
     "MIDIHelperGUI",
     "launch_gui",
+    "EffectsConfigGUI",
+    "launch_effects_config_gui",
 ]

@@ -1,7 +1,7 @@
 """Tonality to color and shape mapping using Circle of Fifths."""
 
 from typing import Dict, Tuple
-from .types import Tonality
+from src.types import Tonality
 
 # Circle of Fifths arrangement with colors and shapes
 # Positions 0-11 arranged around circle (clockwise from C)

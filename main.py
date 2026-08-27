@@ -8,14 +8,12 @@ import sys
 from pathlib import Path
 from typing import Optional
 
-from src.websocket_receiver import WebSocketReceiver
-from src.state_machine import AudioAnalysisStateMachine
-from src.midi_generator import MIDIGenerator
-from src.config_loader import ConfigLoader
+from src.audio import AudioAnalysisStateMachine, WebSocketReceiver
+from src.config import ConfigLoader
+from src.effects import MIDIEffectStateManager, get_all_channel_code_pairs
+from src.gui import ConnectionErrorDialog
+from src.midi import MIDIGenerator
 from src.types import AudioAnalysisFrame
-from src.available_moshpro_effects import get_all_channel_code_pairs
-from src.midi_effect_state import MIDIEffectStateManager
-from src.error_dialogs import ConnectionErrorDialog
 
 # Configure logging
 logging.basicConfig(
@@ -74,7 +72,7 @@ class AudioToMIDIApp:
         effects_config: str = "configA",
         tonality_config: str = "config_1",
         api_host: str = "127.0.0.1",
-        api_port: int = 8765,
+        api_port: int = 8768,
         midi_output: Optional[str] = None,
     ):
         """
@@ -100,7 +98,15 @@ class AudioToMIDIApp:
 
         # Load configurations
         logger.info(f"Loading effects config: {effects_config}")
-        self.triggers_config = ConfigLoader.load_visual_effects_config(effects_config)
+        config_data = ConfigLoader.load_visual_effects_config(effects_config)
+        
+        # Extract envelopes and register them
+        envelopes = config_data.pop("__envelopes__", [])
+        for envelope in envelopes:
+            self.effect_state_manager.register_event_envelope(envelope)
+        
+        # Use remaining config (tier-based) for state machine
+        self.triggers_config = config_data
 
         logger.info(f"Loading tonality config: {tonality_config}")
         self.custom_tonalities = ConfigLoader.load_tonality_config(tonality_config)
@@ -125,7 +131,17 @@ class AudioToMIDIApp:
 
     async def _on_frame_received(self, frame: AudioAnalysisFrame):
         """Callback when frame is received from API."""
+        # Process event triggers (onset, beat) for envelope effects
+        if frame.events:
+            if frame.events.onset_detected:
+                self.effect_state_manager.trigger_event("onset")
+            if frame.events.beat_detected:
+                self.effect_state_manager.trigger_event("beat")
+        
         await self.state_machine.process_frame(frame)
+        
+        # Process smooth MIDI transitions and active envelopes (event-driven)
+        self.effect_state_manager.process_frame_update()
 
     def _on_midi_events(self, events):
         """Callback when MIDI events are generated."""
@@ -270,7 +286,6 @@ class AudioToMIDIApp:
         return {
             "running": self.is_running,
             "state": self.state_machine.get_state(),
-            "frame_count": self.state_machine.frame_count,
             "current_key": self.state_machine.last_key,
             "midi_connected": self.midi_generator.is_connected,
         }
@@ -289,7 +304,7 @@ async def main():
     effects_config = os.getenv("EFFECTS_CONFIG", "configA")
     tonality_config = os.getenv("TONALITY_CONFIG", "config_1")
     api_host = os.getenv("MOSHPRO_API_HOST", "127.0.0.1")
-    api_port = int(os.getenv("MOSHPRO_API_PORT", "8765"))
+    api_port = int(os.getenv("MOSHPRO_API_PORT", "8768"))
     midi_output = os.getenv("MIDI_OUTPUT", "Audio Analysis To Moshpro")
 
     # Create and start app

@@ -1,89 +1,89 @@
 """
-Visual effects configuration - Slow features effects.
+Visual effects configuration for configA - Slow features effects.
 
 Slow features provide long-term context including:
 - overall_amplitude: 0-1
-- rms: 0-1
-- peak: 0-1
+- average_energy: 0-1 (average across frequency bands)
 - beat_detected: bool
 - beat_confidence: 0-1
-- estimated_bpm: float or null
-- detected_key: string like "C", "F#m", or null
-- key_confidence: 0-1
 - spectral_density_low/mid/high: 0-1
+
+configA mappings:
+- HUE_CYCLE_AMOUNT_amount: controlled by average_energy (general intensity)
+- wobble: controlled by average_energy (general intensity)
+- posterize: controlled by spectral_density_mid (mid density)
+- grain: controlled by spectral_density_high (high density)
+- rgb_shift: on beat detection
 """
 
+from src.effects.available import (GRAIN, HUE_CYCLE_AMOUNT, POSTERIZE,
+                                   RGB_SHIFT, WOBBLE)
 from src.types import AudioDataMapping, EffectMapping
-from src.available_moshpro_effects import (
-    AMPLITUDE_EFFECTS,
-    RMS_LEVEL_EFFECTS,
-    BEAT_DETECTION_EFFECTS,
-    BEAT_CONFIDENCE_EFFECTS,
-    SPECTRAL_BASS_EFFECTS,
-    SPECTRAL_MID_EFFECTS,
-    SPECTRAL_HIGH_EFFECTS,
-)
 
 # Map audio data fields to possible effects
 MAPPINGS = [
-    # Overall amplitude level controls via CC
+    # Hue cycle amount - controlled by general intensity (average energy)
     AudioDataMapping(
-        analysis_field="slow.overall_amplitude",
+        analysis_field="slow.average_energy",
         possible_effects=[
             EffectMapping(
                 min_value=0.0,
                 max_value=1.0,
-                effect=AMPLITUDE_EFFECTS,
+                effect=HUE_CYCLE_AMOUNT,
                 randomness=0.02,
             ),
         ],
     ),
-    # Beat detection triggers note
+    
+    # Wobble - controlled by average energy (general intensity)
     AudioDataMapping(
-        analysis_field="slow.beat_detected",
+        analysis_field="slow.average_energy",
         possible_effects=[
             EffectMapping(
                 min_value=0.0,
                 max_value=1.0,
-                effect=BEAT_DETECTION_EFFECTS,
-                threshold=0.5,  # True/False threshold
-                randomness=0.15,
-            ),
-        ],
-    ),
-    # Spectral density (bass) controls via CC
-    AudioDataMapping(
-        analysis_field="slow.spectral_density_low",
-        possible_effects=[
-            EffectMapping(
-                min_value=0.0,
-                max_value=1.0,
-                effect=SPECTRAL_BASS_EFFECTS,
+                effect=WOBBLE,
                 randomness=0.02,
             ),
         ],
     ),
-    # Spectral density (mid) controls via CC
+    
+    # Posterize - controlled by mid density (spectral_density_mid)
     AudioDataMapping(
         analysis_field="slow.spectral_density_mid",
         possible_effects=[
             EffectMapping(
                 min_value=0.0,
                 max_value=1.0,
-                effect=SPECTRAL_MID_EFFECTS,
+                effect=POSTERIZE,
                 randomness=0.02,
             ),
         ],
     ),
-    # Spectral density (high) controls via CC
+    
+    # Grain - controlled by high density (spectral_density_high)
     AudioDataMapping(
         analysis_field="slow.spectral_density_high",
         possible_effects=[
             EffectMapping(
                 min_value=0.0,
                 max_value=1.0,
-                effect=SPECTRAL_HIGH_EFFECTS,
+                effect=GRAIN,
                 randomness=0.02,
+            ),
+        ],
+    ),
+    
+    # RGB Shift - on beat detection
+    AudioDataMapping(
+        analysis_field="slow.beat_detected",
+        possible_effects=[
+            EffectMapping(
+                min_value=0.0,
+                max_value=1.0,
+                effect=RGB_SHIFT,
+                threshold=0.5,  # Fire on beat detected (boolean)
+                randomness=0.1,
             ),
         ],
     ),
@@ -91,3 +91,4 @@ MAPPINGS = [
 
 # For backward compatibility with legacy EventTrigger-based code
 TRIGGERS = []
+

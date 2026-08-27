@@ -41,10 +41,14 @@
 # rgb shift
 
 
-from src.types import MoshProEffect
+from ..types import MoshProEffect
 
-HUE_CYCLE = [
-    MoshProEffect(effect_name="hue cycle", channel=0, midi_code=1),
+HUE_CYCLE_AMOUNT = [
+    MoshProEffect(effect_name="hue cycle (amount)", channel=0, midi_code=1),
+]
+
+HUE_CYCLE_HUE = [
+    MoshProEffect(effect_name="hue cycle (hue)", channel=0, midi_code=26),
 ]
 
 
@@ -127,67 +131,12 @@ RGB_SHIFT = [
     MoshProEffect(effect_name="rgb shift", channel=0, midi_code=25),
 ]
 
-# Effect groupings for visual effects configs
-# These group multiple effects by their control purpose
 
-AMPLITUDE_EFFECTS = [
-    MoshProEffect(effect_name="overall amplitude", channel=0, midi_code=26),
-]
-
-RMS_LEVEL_EFFECTS = [
-    MoshProEffect(effect_name="rms level", channel=0, midi_code=27),
-]
-
-BEAT_DETECTION_EFFECTS = [
-    MoshProEffect(effect_name="beat detection", channel=0, midi_code=28),
-]
-
-BEAT_CONFIDENCE_EFFECTS = [
-    MoshProEffect(effect_name="beat confidence", channel=0, midi_code=29),
-]
-
-SPECTRAL_BASS_EFFECTS = [
-    MoshProEffect(effect_name="spectral bass", channel=0, midi_code=30),
-]
-
-SPECTRAL_MID_EFFECTS = [
-    MoshProEffect(effect_name="spectral mid", channel=0, midi_code=31),
-]
-
-SPECTRAL_HIGH_EFFECTS = [
-    MoshProEffect(effect_name="spectral high", channel=0, midi_code=32),
-]
-
-ONSET_EFFECTS = [
-    MoshProEffect(effect_name="onset detection", channel=0, midi_code=33),
-]
-
-ONSET_STRENGTH_EFFECTS = [
-    MoshProEffect(effect_name="onset strength", channel=0, midi_code=34),
-]
-
-PERCUSSIVE_PEAK_EFFECTS = [
-    MoshProEffect(effect_name="percussive peak", channel=0, midi_code=35),
-]
-
-BPM_VALUE_EFFECTS = [
-    MoshProEffect(effect_name="bpm value", channel=0, midi_code=36),
-]
-
-BPM_CONFIDENCE_EFFECTS = [
-    MoshProEffect(effect_name="bpm confidence", channel=0, midi_code=37),
-]
-
-TEMPO_SYNC_EFFECTS = [
-    MoshProEffect(effect_name="tempo sync", channel=0, midi_code=38),
-]
-
-TEMPO_CONFIDENCE_EFFECTS = [
-    MoshProEffect(effect_name="tempo confidence", channel=0, midi_code=39),
-]
-
-TEMPO_SYNC_CC_EFFECTS = [
-    MoshProEffect(effect_name="tempo sync cc", channel=0, midi_code=40),
+# Progressive effects (for random effect triggering)
+PROGRESSIVE_EFFECTS_LIST = [
+    BLEACH[0],
+    SOLARIZE[0],
+    HALF_TONE[0],
 ]
 
 
@@ -199,7 +148,8 @@ def get_all_effects() -> list[MoshProEffect]:
         List of all MoshProEffect objects
     """
     return (
-        HUE_CYCLE
+        HUE_CYCLE_AMOUNT
+        + HUE_CYCLE_HUE
         + MELT
         + WOBBLE
         + SHAKE
@@ -219,21 +169,6 @@ def get_all_effects() -> list[MoshProEffect]:
         + SLICES
         + JITTER
         + RGB_SHIFT
-        + AMPLITUDE_EFFECTS
-        + RMS_LEVEL_EFFECTS
-        + BEAT_DETECTION_EFFECTS
-        + BEAT_CONFIDENCE_EFFECTS
-        + SPECTRAL_BASS_EFFECTS
-        + SPECTRAL_MID_EFFECTS
-        + SPECTRAL_HIGH_EFFECTS
-        + ONSET_EFFECTS
-        + ONSET_STRENGTH_EFFECTS
-        + PERCUSSIVE_PEAK_EFFECTS
-        + BPM_VALUE_EFFECTS
-        + BPM_CONFIDENCE_EFFECTS
-        + TEMPO_SYNC_EFFECTS
-        + TEMPO_CONFIDENCE_EFFECTS
-        + TEMPO_SYNC_CC_EFFECTS
     )
 
 

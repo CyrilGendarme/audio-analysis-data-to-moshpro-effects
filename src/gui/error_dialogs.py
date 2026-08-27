@@ -4,9 +4,9 @@ Error dialog and modal windows for the application.
 Provides user-friendly error messages and troubleshooting information.
 """
 
-import tkinter as tk
-from tkinter import ttk, messagebox
 import logging
+import tkinter as tk
+from tkinter import messagebox, ttk
 
 logger = logging.getLogger(__name__)
 
@@ -67,7 +67,7 @@ class ConnectionErrorDialog:
         parent: tk.Widget,
         error: Exception,
         api_host: str = "127.0.0.1",
-        api_port: int = 8765,
+        api_port: int = 8768,
     ):
         """
         Show a connection error dialog with troubleshooting information.
@@ -194,7 +194,7 @@ def show_error_popup(
     error_message: str,
     details: str = "",
     api_host: str = "127.0.0.1",
-    api_port: int = 8765,
+    api_port: int = 8768,
 ) -> str:
     """
     Show an error popup with the given information.

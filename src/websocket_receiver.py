@@ -1,10 +1,11 @@
 """WebSocket receiver for MoshPro audio analysis API."""
 
-import json
 import asyncio
+import json
 import logging
 from typing import Callable, Optional
-from .types import AudioAnalysisFrame
+
+from src.types import AudioAnalysisFrame
 
 logger = logging.getLogger(__name__)
 
@@ -15,7 +16,7 @@ class WebSocketReceiver:
     def __init__(
         self,
         host: str = "127.0.0.1",
-        port: int = 8765,
+        port: int = 8768,
         on_frame_callback: Optional[Callable[[AudioAnalysisFrame], None]] = None,
         on_error_callback: Optional[Callable[[Exception], None]] = None,
     ):

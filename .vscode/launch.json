@@ -1,0 +1,84 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Python: Normal Run",
+            "type": "python",
+            "request": "launch",
+            "program": "${workspaceFolder}/main.py",
+            "console": "integratedTerminal",
+            "justMyCode": true,
+            "cwd": "${workspaceFolder}",
+            "env": {
+                "PYTHONUNBUFFERED": "1"
+            }
+        },
+        {
+            "name": "Python: Debug",
+            "type": "python",
+            "request": "launch",
+            "program": "${workspaceFolder}/main.py",
+            "console": "integratedTerminal",
+            "justMyCode": false,
+            "cwd": "${workspaceFolder}",
+            "env": {
+                "PYTHONUNBUFFERED": "1"
+            },
+            "stopOnEntry": false,
+            "showReturnValue": true
+        },
+        {
+            "name": "GUI: Effects Config",
+            "type": "python",
+            "request": "launch",
+            "program": "${workspaceFolder}/effects_config_gui_launcher.py",
+            "console": "integratedTerminal",
+            "justMyCode": true,
+            "cwd": "${workspaceFolder}",
+            "env": {
+                "PYTHONUNBUFFERED": "1"
+            },
+            "preLaunchTask": "python.linting"
+        },
+        {
+            "name": "GUI: Effects Config (Debug)",
+            "type": "python",
+            "request": "launch",
+            "program": "${workspaceFolder}/effects_config_gui_launcher.py",
+            "console": "integratedTerminal",
+            "justMyCode": false,
+            "cwd": "${workspaceFolder}",
+            "env": {
+                "PYTHONUNBUFFERED": "1"
+            },
+            "stopOnEntry": false,
+            "showReturnValue": true
+        },
+        {
+            "name": "GUI: MIDI Helper",
+            "type": "python",
+            "request": "launch",
+            "module": "src.gui.midi_helper",
+            "console": "integratedTerminal",
+            "justMyCode": true,
+            "cwd": "${workspaceFolder}",
+            "env": {
+                "PYTHONUNBUFFERED": "1"
+            }
+        },
+        {
+            "name": "GUI: MIDI Helper (Debug)",
+            "type": "python",
+            "request": "launch",
+            "module": "src.gui.midi_helper",
+            "console": "integratedTerminal",
+            "justMyCode": false,
+            "cwd": "${workspaceFolder}",
+            "env": {
+                "PYTHONUNBUFFERED": "1"
+            },
+            "stopOnEntry": false,
+            "showReturnValue": true
+        }
+    ]
+}

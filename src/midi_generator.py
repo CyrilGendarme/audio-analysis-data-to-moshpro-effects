@@ -2,9 +2,11 @@
 
 import logging
 from typing import Optional, List
+import re
 import mido
 
-from .types import MIDIEvent
+from src.types import MIDIEvent
+from src.gui import get_midi_output_matching_regex
 
 logger = logging.getLogger(__name__)
 
@@ -21,7 +23,7 @@ class MIDIGenerator:
         """
         self.output_port = output_port
         self.port = None
-        self.virtual_port_name = "audio-analysis-to-midi"
+        self.virtual_port_name = output_port or "Audio Analysis To Moshpro"
         self.is_connected = False
 
     def connect(self) -> bool:
@@ -35,25 +37,49 @@ class MIDIGenerator:
             # List available outputs
             outputs = mido.get_output_names()
             logger.info(f"Available MIDI outputs: {outputs}")
+            logger.info(f"Target MIDI port: {self.virtual_port_name}")
 
+            port_to_open = None
+
+            # Try exact match first
             if self.output_port and self.output_port in outputs:
-                self.port = mido.open_output(self.output_port)
-                logger.info(f"Connected to MIDI output: {self.output_port}")
+                port_to_open = self.output_port
+                logger.info(f"Found exact port match: {port_to_open}")
+            elif self.virtual_port_name in outputs:
+                port_to_open = self.virtual_port_name
+                logger.info(f"Found exact port match: {port_to_open}")
             else:
-                # Try to create virtual output
+                # Try regex match (handles mido's auto-numbered ports like "Audio Analysis To Moshpro 4")
+                regex_pattern = re.escape(self.virtual_port_name).replace("\\ ", "\\s*")
+                port_to_open = get_midi_output_matching_regex(regex_pattern)
+                if port_to_open:
+                    logger.info(f"Found port via regex match: {port_to_open} (pattern: {regex_pattern})")
+
+            # Try to open the found port
+            if port_to_open:
                 try:
+                    self.port = mido.open_output(port_to_open, autoraise=True)
+                    logger.info(f"✅ Connected to MIDI port: {port_to_open}")
+                except (OSError, ValueError) as e:
+                    logger.warning(f"Failed to open port '{port_to_open}': {e}, trying fallback...")
+                    port_to_open = None
+
+            # Fallback: try to create new port or use first available
+            if not port_to_open:
+                try:
+                    logger.info(f"Attempting to create new virtual port: {self.virtual_port_name}")
                     self.port = mido.open_output(self.virtual_port_name, autoraise=True)
-                    logger.info(f"Created virtual MIDI output: {self.virtual_port_name}")
+                    logger.info(f"✅ Created new virtual MIDI port: {self.virtual_port_name}")
                 except (OSError, ValueError):
-                    # Fallback to first available or create unnamed
                     if outputs:
                         self.port = mido.open_output(outputs[0])
-                        logger.info(f"Connected to first available output: {outputs[0]}")
+                        logger.warning(f"⚠️  Fallback: Connected to first available output: {outputs[0]}")
                     else:
-                        logger.warning("No MIDI outputs available, creating virtual port")
+                        logger.warning("⚠️  No MIDI outputs available, creating unnamed virtual port")
                         self.port = mido.open_output(autoraise=False)
 
             self.is_connected = True
+            logger.info(f"MIDI connection established: {self.port}")
             return True
 
         except Exception as e:
@@ -89,7 +115,7 @@ class MIDIGenerator:
         try:
             msg = mido.Message("note_on", note=note, velocity=velocity, channel=channel)
             self.port.send(msg)
-            logger.debug(f"Note On: note={note}, velocity={velocity}, channel={channel}")
+            logger.info(f"📤 MIDI SENT: Note On | Channel: {channel} | Note: {note} | Velocity: {velocity}")
         except Exception as e:
             logger.error(f"Error sending Note On: {e}")
 
@@ -108,7 +134,7 @@ class MIDIGenerator:
         try:
             msg = mido.Message("note_off", note=note, channel=channel)
             self.port.send(msg)
-            logger.debug(f"Note Off: note={note}, channel={channel}")
+            logger.info(f"📤 MIDI SENT: Note Off | Channel: {channel} | Note: {note}")
         except Exception as e:
             logger.error(f"Error sending Note Off: {e}")
 
@@ -128,7 +154,7 @@ class MIDIGenerator:
         try:
             msg = mido.Message("control_change", control=control, value=value, channel=channel)
             self.port.send(msg)
-            logger.debug(f"CC: control={control}, value={value}, channel={channel}")
+            logger.info(f"📤 MIDI SENT: Control Change | Channel: {channel} | CC: {control} | Value: {value}")
         except Exception as e:
             logger.error(f"Error sending CC: {e}")
 
@@ -147,7 +173,7 @@ class MIDIGenerator:
         try:
             msg = mido.Message("program_change", program=program, channel=channel)
             self.port.send(msg)
-            logger.debug(f"Program Change: program={program}, channel={channel}")
+            logger.info(f"📤 MIDI SENT: Program Change | Channel: {channel} | Program: {program}")
         except Exception as e:
             logger.error(f"Error sending Program Change: {e}")
 
@@ -170,6 +196,8 @@ class MIDIGenerator:
         Args:
             events: List of MIDIEvent to send
         """
+        if events:
+            logger.info(f"📤 MIDI BATCH: Sending {len(events)} event(s)")
         for event in events:
             self.send_event(event)
 

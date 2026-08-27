@@ -1,0 +1,15 @@
+{
+    "recommendations": [
+        "ms-python.python",
+        "ms-python.vscode-pylance",
+        "ms-python.debugpy",
+        "ms-vscode.makefile-tools",
+        "eamodio.gitlens",
+        "python-indent",
+        "ms-python.black-formatter",
+        "charliermarsh.ruff",
+        "ms-vscode.makefile-tools",
+        "twxs.cmake",
+        "Gruntfuggly.todo-tree"
+    ]
+}
