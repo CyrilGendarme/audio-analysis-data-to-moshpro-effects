@@ -9,23 +9,21 @@ Allows users to:
 - Save and load configurations
 """
 
-import tkinter as tk
-from tkinter import ttk, messagebox, simpledialog
-from pathlib import Path
-from typing import Dict, List, Optional, Any
 import logging
 import shutil
+import tkinter as tk
+from pathlib import Path
+from tkinter import messagebox, simpledialog, ttk
+from typing import Any, Dict, List, Optional
 
-from src.types import (
-    AudioDataMapping, EffectMapping, MoshProEffect, EventEnvelope,
-    FastFeatures, MediumFeatures, SlowFeatures, EventFeatures
-)
-from src.config import ConfigLoader
-from src.effects import get_all_channel_code_pairs
-from src.config import MoshProPresetExporter
-from src.gui import ConfigFileOperations, ConfigCodeGenerator
-from src.gui import MappingsTabBuilder, EnvelopesTabBuilder, ExportTabBuilder, AUDIO_FEATURES
+from src.config import ConfigLoader, MoshProPresetExporter
 from src.effects import available as available_moshpro_effects
+from src.effects import get_all_channel_code_pairs
+from src.gui import (AUDIO_FEATURES, ConfigCodeGenerator, ConfigFileOperations,
+                     EnvelopesTabBuilder, ExportTabBuilder, MappingsTabBuilder)
+from src.types import (AudioDataMapping, EffectMapping, EventEnvelope,
+                       EventFeatures, FastFeatures, MediumFeatures,
+                       MoshProEffect, SlowFeatures)
 
 logger = logging.getLogger(__name__)
 
@@ -339,8 +337,8 @@ class EffectsConfigGUI:
                 code += f"    effect={attr_name}[0],\n"
                 break
         
-        code += f"    min_value={envelope.min_value},\n"
-        code += f"    max_value={envelope.max_value},\n"
+        code += f"    midi_min={envelope.midi_min},\n"
+        code += f"    midi_max={envelope.midi_max},\n"
         code += f"    duration_ms={envelope.duration_ms},\n"
         code += ")"
         return code

@@ -1,8 +1,8 @@
 """Data structures for audio analysis and MIDI output."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 
 class AnalysisTier(Enum):
@@ -30,33 +30,54 @@ class EventFeatures:
     beat_detected: bool   # Event: musical beat detected
 
 
+def _from_api_dict(cls, data: Dict[str, Any]):
+    """Build a dataclass from an API dict, ignoring keys this client doesn't know.
+
+    The analysis API adds fields over time; unknown keys must not break parsing.
+    """
+    known = {f.name for f in fields(cls)}
+    return cls(**{k: v for k, v in data.items() if k in known})
+
+
 @dataclass
 class FastFeatures:
-    """Fast analysis features (~10Hz).
-    
-    Note: onset_detected and beat_detected are included for backward compatibility with the API.
-    New code should use EventFeatures.onset_detected/beat_detected for event-driven processing.
+    """Fast analysis features (updated every ~6ms hop, pushed at up to API_MAX_PUSH_HZ).
+
+    onset_detected / beat_detected / is_percussive_peak are true for a single hop only,
+    so a pushed frame usually misses them: compare onset_count / kick_count / beat_count
+    between frames to detect events (see AudioToMIDIApp._on_frame_received).
     """
     timestamp_s: float
     onset_strength: float  # 0-1
     is_percussive_peak: bool
-    percussive_peak_strength: float  # 0-1
+    percussive_peak_strength: float  # 0-1, jumps on each kick then decays (~100 ms)
     raw_energy: float  # 0-1
-    onset_detected: Optional[bool] = None  # Deprecated: use EventFeatures.onset_detected
-    beat_detected: Optional[bool] = None  # Deprecated: use EventFeatures.beat_detected
+    onset_detected: Optional[bool] = None
+    beat_detected: Optional[bool] = None
+    # Beat tracking (phase-locked to the consensus tempo when available)
+    beat_phase: float = 0.0  # 0 at a beat, rising towards 1 just before the next
+    beat_confidence: float = 0.0  # 0-1 lock quality of the beat tracker
+    tempo_bpm: Optional[float] = None  # Tempo the tracker is currently using
+    predicted_next_beat_s: Optional[float] = None  # Stream time of the next beat
+    predicted_next_beat_unix_s: Optional[float] = None  # Wall-clock time of the next beat
+    audio_age_s: float = 0.0  # Age of the analyzed audio (capture + analysis)
+    # Running totals since the pipeline started (None when the API doesn't send them)
+    onset_count: Optional[int] = None
+    kick_count: Optional[int] = None
+    beat_count: Optional[int] = None
 
 
 @dataclass
 class MediumFeatures:
-    """Medium-term analysis features."""
+    """Medium-term analysis features (relative to each band's recent peak)."""
     timestamp_s: float
     bass_energy: float  # 0-1, 20-250Hz
     mid_energy: float  # 0-1, 250-4000Hz
     high_energy: float  # 0-1, 4000-20000Hz
     bass_energy_delta: float
     overall_energy_delta: float
-    onset_detected: Optional[bool] = None  # Deprecated: use EventFeatures.onset_detected
-    beat_detected: Optional[bool] = None  # Deprecated: use EventFeatures.beat_detected
+    custom_energy: float = 0.0  # 0-1, user-selected band in the analysis GUI (0 when none)
+    custom_band_hz: Optional[Tuple[float, float]] = None  # [low, high] Hz, or None
 
 
 @dataclass
@@ -83,8 +104,8 @@ class SlowFeatures:
     band_bass_envelope: Optional[List[float]] = None
     band_mid_envelope: Optional[List[float]] = None
     band_high_envelope: Optional[List[float]] = None
-    onset_detected: Optional[bool] = None  # Deprecated: use EventFeatures.onset_detected
-    beat_detected: Optional[bool] = None  # Deprecated: use EventFeatures.beat_detected
+    onset_detected: Optional[bool] = None  # Any onset in the ~2s dynamics window (not an event)
+    beat_detected: Optional[bool] = None  # Any beat in the ~2s dynamics window (not an event)
 
 
 @dataclass
@@ -118,30 +139,31 @@ class AudioAnalysisFrame:
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "AudioAnalysisFrame":
         """Parse frame from API response."""
+        # The API sends no "events" group; events are derived from fast.*_count
         events = None
         if data.get("events"):
-            events = EventFeatures(**data["events"])
+            events = _from_api_dict(EventFeatures, data["events"])
 
         fast = None
         if data.get("fast"):
-            fast = FastFeatures(**data["fast"])
+            fast = _from_api_dict(FastFeatures, data["fast"])
 
         medium = None
         if data.get("medium"):
-            medium = MediumFeatures(**data["medium"])
+            medium = _from_api_dict(MediumFeatures, data["medium"])
 
         slow = None
         if data.get("slow"):
-            slow = SlowFeatures(**data["slow"])
+            slow = _from_api_dict(SlowFeatures, data["slow"])
 
         bpm_estimates = {}
         if data.get("bpm_estimates"):
             for method, est in data["bpm_estimates"].items():
-                bpm_estimates[method] = BPMEstimate(**est)
+                bpm_estimates[method] = _from_api_dict(BPMEstimate, est)
 
         bpm_consensus = None
         if data.get("bpm_consensus"):
-            bpm_consensus = BPMConsensus(**data["bpm_consensus"])
+            bpm_consensus = _from_api_dict(BPMConsensus, data["bpm_consensus"])
 
         return cls(
             events=events,
@@ -158,26 +180,26 @@ class EventEnvelope:
     """Configuration for event-triggered envelope effects.
     
     When an event occurs (onset_detected or beat_detected), the associated
-    effect sweeps from min_value → max_value → min_value over the specified
+    effect sweeps from midi_min → midi_max → midi_min over the specified
     duration, creating a pulse or impact effect.
     
     Example:
         EventEnvelope(
             event_type="onset",  # "onset" or "beat"
             effect=MoshProEffect(effect_name="Impact", channel=2, midi_code=50),
-            min_value=0,      # Starting MIDI value
-            max_value=127,    # Peak MIDI value
+            midi_min=0,       # Resting MIDI value
+            midi_max=127,     # Peak MIDI value
             duration_ms=200,  # Total time: 0→127→0
         )
     
     With duration_ms=200:
-    - 0-100ms: ramp from min_value to max_value
-    - 100-200ms: ramp from max_value back to min_value
+    - 0-100ms: ramp from midi_min to midi_max
+    - 100-200ms: ramp from midi_max back to midi_min
     """
     event_type: str  # "onset" or "beat"
     effect: 'MoshProEffect'  # Effect to control
-    min_value: int = 0        # Resting MIDI value (0-127)
-    max_value: int = 127      # Peak MIDI value (0-127)
+    midi_min: int = 0        # Resting MIDI value (0-127)
+    midi_max: int = 127      # Peak MIDI value (0-127)
     duration_ms: float = 100  # Total envelope duration in milliseconds
 
 
@@ -222,12 +244,31 @@ class EffectMapping:
     
     Allows different audio value ranges to control the same effect differently,
     or multiple effects with individual value interpretations.
+    
+    Example:
+        EffectMapping(
+            min_value=0.5,      # Audio value 0.5 maps to...
+            max_value=1.0,      # Audio value 1.0 maps to...
+            midi_min=64,        # MIDI value 64
+            midi_max=127,       # MIDI value 127
+            effect=[...],       # These effects
+            randomness=0.02,    # With 2% randomness
+        )
+    
+    This creates a mapping where:
+    - Audio 0.5 → MIDI 64
+    - Audio 0.75 → MIDI 96 (middle)
+    - Audio 1.0 → MIDI 127
+    - Audio < 0.5 → MIDI 64 (clamped to min)
+    - Audio > 1.0 → MIDI 127 (clamped to max)
     """
     min_value: float  # Minimum value of audio analysis field
     max_value: float  # Maximum value of audio analysis field
     effect: List[MoshProEffect]  # MoshPro effects controlled by this range
     randomness: float = 0.0  # Adds variation (0-1)
     threshold: Optional[float] = None  # Optional: for trigger-style effects
+    midi_min: int = 0  # Minimum MIDI output value (0-127). Default 0.
+    midi_max: int = 127  # Maximum MIDI output value (0-127). Default 127.
 
 
 @dataclass

@@ -11,14 +11,15 @@ Architecture:
 - Value changes are smooth, using rapidness multiplier to control speed
 """
 
-import logging
 import asyncio
+import logging
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple, Callable
 from enum import Enum
+from typing import Callable, Dict, List, Optional, Tuple
 
-from src.types import MoshProEffect, AudioDataMapping, EffectMapping, EventEnvelope
 from src.midi import MIDIGenerator
+from src.types import (AudioDataMapping, EffectMapping, EventEnvelope,
+                       MoshProEffect)
 
 logger = logging.getLogger(__name__)
 
@@ -54,15 +55,15 @@ class EventEnvelopePlayback:
         half_duration = self.envelope.duration_ms / 2.0
         
         if self.phase == "attack":
-            # Ramp from min to max over first half of duration
+            # Ramp from midi_min to midi_max over first half of duration
             progress = min(1.0, self.elapsed_ms / half_duration)
-            value_range = self.envelope.max_value - self.envelope.min_value
-            return int(self.envelope.min_value + progress * value_range)
+            value_range = self.envelope.midi_max - self.envelope.midi_min
+            return int(self.envelope.midi_min + progress * value_range)
         else:  # release
-            # Ramp from max to min over second half of duration
+            # Ramp from midi_max to midi_min over second half of duration
             progress = min(1.0, (self.elapsed_ms - half_duration) / half_duration)
-            value_range = self.envelope.max_value - self.envelope.min_value
-            return int(self.envelope.max_value - progress * value_range)
+            value_range = self.envelope.midi_max - self.envelope.midi_min
+            return int(self.envelope.midi_max - progress * value_range)
     
     def is_complete(self) -> bool:
         """Check if envelope has finished playing."""
@@ -132,7 +133,7 @@ class MIDIEffectStateManager:
         self.event_envelopes[envelope.event_type].append(envelope)
         logger.info(
             f"Registered event envelope: {envelope.event_type} → "
-            f"{envelope.effect.effect_name} ({envelope.min_value}→{envelope.max_value} "
+            f"{envelope.effect.effect_name} ({envelope.midi_min}→{envelope.midi_max} "
             f"over {envelope.duration_ms}ms)"
         )
 

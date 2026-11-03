@@ -44,13 +44,16 @@ EVENT_ENVELOPES = [
     # RGB Shift pulse on onset detection
     # When an onset is detected, RGB_SHIFT sweeps from 0→127→0 over 150ms
     # This creates an "impact" effect synchronized with percussive attacks
-    EventEnvelope(
-        event_type="onset",  # Triggered when onset_detected=True
-        effect=RGB_SHIFT[0],  # The effect to control (first element from list)
-        min_value=0,         # Resting value (no shift)
-        max_value=127,       # Peak value (full shift)
-        duration_ms=150,     # Total duration: 75ms attack + 75ms release
-    ),
+    
+    # EventEnvelope(
+    #     event_type="onset",  # Triggered when onset_detected=True
+    #     effect=RGB_SHIFT[0],  # The effect to control (first element from list)
+    #     midi_min=0,         # Resting value (no shift)
+    #     midi_max=90,       # Peak value (full shift)
+    #     duration_ms=40,     # Total duration: 75ms attack + 75ms release
+    # ),
+
+
 ]
 
 # For backward compatibility with legacy EventTrigger-based code

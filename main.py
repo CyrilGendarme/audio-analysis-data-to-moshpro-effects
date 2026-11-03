@@ -74,6 +74,9 @@ class AudioToMIDIApp:
         api_host: str = "127.0.0.1",
         api_port: int = 8768,
         midi_output: Optional[str] = None,
+        midi_smoothing_steps: int = 100,
+        midi_smoothing_delay: float = 0.015,
+        midi_smoothing_value_per_step: int = 3,
     ):
         """
         Initialize application.
@@ -84,14 +87,30 @@ class AudioToMIDIApp:
             api_host: MoshPro API host
             api_port: MoshPro API port
             midi_output: MIDI output port name (None for virtual)
+            midi_smoothing_steps: Maximum number of interpolation steps for smooth MIDI transitions.
+                                 Default 100. Actual steps calculated dynamically based on delta.
+                                 Set to 0 to disable smoothing.
+            midi_smoothing_delay: Delay in seconds between interpolation steps. Default 0.015 = 15ms.
+            midi_smoothing_value_per_step: Target MIDI value change per step (default 3 = one message per 3 notes).
+                                          Actual steps = min(smoothing_steps, ceil(delta / value_per_step))
         """
         self.effects_config = effects_config
         self.tonality_config = tonality_config
         self.api_host = api_host
         self.api_port = api_port
 
-        # Initialize MIDI generator
-        self.midi_generator = MIDIGenerator(output_port=midi_output)
+        # Initialize MIDI generator with smoothing
+        self.midi_generator = MIDIGenerator(
+            output_port=midi_output,
+            smoothing_steps=midi_smoothing_steps,
+            smoothing_delay=midi_smoothing_delay,
+            smoothing_value_per_step=midi_smoothing_value_per_step,
+        )
+        if midi_smoothing_steps > 0:
+            logger.info(
+                f"MIDI value smoothing enabled: max {midi_smoothing_steps} steps, "
+                f"{midi_smoothing_delay*1000:.0f}ms delay, {midi_smoothing_value_per_step} MIDI units per step"
+            )
 
         # Initialize MIDI effect state manager for smooth transitions
         self.effect_state_manager = MIDIEffectStateManager(self.midi_generator)
@@ -107,6 +126,12 @@ class AudioToMIDIApp:
         
         # Use remaining config (tier-based) for state machine
         self.triggers_config = config_data
+        logger.info(f"Loaded triggers_config tiers: {list(self.triggers_config.keys())}")
+        for tier, tier_config in self.triggers_config.items():
+            if isinstance(tier_config, dict):
+                logger.info(f"  {tier}: type={tier_config.get('type')}, count={len(tier_config.get('data', []))}")
+            else:
+                logger.info(f"  {tier}: {type(tier_config).__name__}, count={len(tier_config) if hasattr(tier_config, '__len__') else 'N/A'}")
 
         logger.info(f"Loading tonality config: {tonality_config}")
         self.custom_tonalities = ConfigLoader.load_tonality_config(tonality_config)
@@ -128,20 +153,34 @@ class AudioToMIDIApp:
 
         self.is_running = False
         self.last_error: Optional[Exception] = None  # Track last error for display
+        self._last_event_counts: dict = {}  # fast.onset_count / beat_count seen last frame
 
     async def _on_frame_received(self, frame: AudioAnalysisFrame):
         """Callback when frame is received from API."""
-        # Process event triggers (onset, beat) for envelope effects
-        if frame.events:
-            if frame.events.onset_detected:
-                self.effect_state_manager.trigger_event("onset")
-            if frame.events.beat_detected:
-                self.effect_state_manager.trigger_event("beat")
-        
+        # Process event triggers (onset, beat) for envelope effects.
+        # fast.onset_detected/beat_detected are true for a single ~6ms hop, so pushed frames
+        # usually miss them; the API's running counters catch every event in between.
+        # (slow.onset_detected/beat_detected mean "any in the last ~2s" and are not events.)
+        if frame.fast:
+            for event_type in ("onset", "beat"):
+                if self._event_occurred(frame.fast, event_type):
+                    logger.info(f"🎯 {event_type.capitalize()} event triggered (from audio features)")
+                    self.effect_state_manager.trigger_event(event_type)
+
         await self.state_machine.process_frame(frame)
         
         # Process smooth MIDI transitions and active envelopes (event-driven)
         self.effect_state_manager.process_frame_update()
+
+    def _event_occurred(self, fast, event_type: str) -> bool:
+        """Whether an onset/beat happened since the previous frame."""
+        count = getattr(fast, f"{event_type}_count")
+        if count is None:  # API without counters: fall back to the single-hop flag
+            return bool(getattr(fast, f"{event_type}_detected"))
+        last = self._last_event_counts.get(event_type)
+        self._last_event_counts[event_type] = count
+        # First frame or analysis restarted (counter reset): resync without firing
+        return last is not None and count > last
 
     def _on_midi_events(self, events):
         """Callback when MIDI events are generated."""
@@ -306,6 +345,11 @@ async def main():
     api_host = os.getenv("MOSHPRO_API_HOST", "127.0.0.1")
     api_port = int(os.getenv("MOSHPRO_API_PORT", "8768"))
     midi_output = os.getenv("MIDI_OUTPUT", "Audio Analysis To Moshpro")
+    
+    # MIDI smoothing configuration (dynamic steps based on delta)
+    midi_smoothing_steps = int(os.getenv("MIDI_SMOOTHING_STEPS", "100"))
+    midi_smoothing_delay = float(os.getenv("MIDI_SMOOTHING_DELAY", "0.01"))
+    midi_smoothing_value_per_step = int(os.getenv("MIDI_SMOOTHING_VALUE_PER_STEP", "3"))
 
     # Create and start app
     app = AudioToMIDIApp(
@@ -314,6 +358,9 @@ async def main():
         api_host=api_host,
         api_port=api_port,
         midi_output=midi_output,
+        midi_smoothing_steps=midi_smoothing_steps,
+        midi_smoothing_delay=midi_smoothing_delay,
+        midi_smoothing_value_per_step=midi_smoothing_value_per_step,
     )
 
     # Print available configs

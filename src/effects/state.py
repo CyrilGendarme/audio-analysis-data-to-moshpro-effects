@@ -55,15 +55,15 @@ class EventEnvelopePlayback:
         half_duration = self.envelope.duration_ms / 2.0
         
         if self.phase == "attack":
-            # Ramp from min to max over first half of duration
+            # Ramp from midi_min to midi_max over first half of duration
             progress = min(1.0, self.elapsed_ms / half_duration)
-            value_range = self.envelope.max_value - self.envelope.min_value
-            return int(self.envelope.min_value + progress * value_range)
+            value_range = self.envelope.midi_max - self.envelope.midi_min
+            return int(self.envelope.midi_min + progress * value_range)
         else:  # release
-            # Ramp from max to min over second half of duration
+            # Ramp from midi_max to midi_min over second half of duration
             progress = min(1.0, (self.elapsed_ms - half_duration) / half_duration)
-            value_range = self.envelope.max_value - self.envelope.min_value
-            return int(self.envelope.max_value - progress * value_range)
+            value_range = self.envelope.midi_max - self.envelope.midi_min
+            return int(self.envelope.midi_max - progress * value_range)
     
     def is_complete(self) -> bool:
         """Check if envelope has finished playing."""
@@ -132,9 +132,9 @@ class MIDIEffectStateManager:
         
         self.event_envelopes[envelope.event_type].append(envelope)
         logger.info(
-            f"Registered event envelope: {envelope.event_type} → "
-            f"{envelope.effect.effect_name} ({envelope.min_value}→{envelope.max_value} "
-            f"over {envelope.duration_ms}ms)"
+            f"✓ Registered envelope: {envelope.event_type:10} → "
+            f"{envelope.effect.effect_name:15} (CC {envelope.effect.midi_code:2} ch {envelope.effect.channel}) "
+            f"{envelope.midi_min}→{envelope.midi_max} over {envelope.duration_ms}ms"
         )
 
     def trigger_event(self, event_type: str, timestamp_ms: float = 0.0):
@@ -146,12 +146,14 @@ class MIDIEffectStateManager:
             timestamp_ms: Optional timestamp in milliseconds
         """
         if event_type not in self.event_envelopes:
+            logger.warning(f"⚠️  Event type '{event_type}' triggered but NO envelopes registered for it. Available types: {list(self.event_envelopes.keys())}")
             return
         
+        logger.info(f"🎬 Triggering event '{event_type}' with {len(self.event_envelopes[event_type])} envelope(s)")
         for envelope in self.event_envelopes[event_type]:
             playback = EventEnvelopePlayback(envelope=envelope)
             self.active_envelopes.append(playback)
-            logger.debug(f"Started envelope: {event_type} → {envelope.effect.effect_name}")
+            logger.info(f"   ✓ Started envelope: {event_type} → {envelope.effect.effect_name} (CC {envelope.effect.midi_code} ch {envelope.effect.channel})")
 
     def update_audio_value(
         self,
@@ -340,6 +342,9 @@ class MIDIEffectStateManager:
         
         Envelopes sweep from min→max→min over their configured duration.
         """
+        if self.active_envelopes:
+            logger.debug(f"Processing {len(self.active_envelopes)} active envelope(s)")
+        
         envelopes_to_remove = []
         
         for idx, playback in enumerate(self.active_envelopes):
@@ -361,9 +366,9 @@ class MIDIEffectStateManager:
             )
             
             logger.debug(
-                f"Sent envelope MIDI: {playback.envelope.effect.effect_name} "
+                f"Envelope MIDI: {playback.envelope.effect.effect_name} "
                 f"(ch={playback.envelope.effect.channel}, cc={playback.envelope.effect.midi_code}) "
-                f"value={current_value} (phase={playback.phase}, elapsed={playback.elapsed_ms:.0f}ms)"
+                f"→ {current_value} ({playback.phase} {playback.elapsed_ms:.0f}/{playback.envelope.duration_ms}ms)"
             )
             
             # Check if envelope is complete
@@ -373,7 +378,7 @@ class MIDIEffectStateManager:
         # Remove completed envelopes (iterate in reverse to avoid index issues)
         for idx in reversed(envelopes_to_remove):
             removed = self.active_envelopes.pop(idx)
-            logger.debug(f"Envelope completed: {removed.envelope.effect.effect_name}")
+            logger.info(f"✓ Envelope completed: {removed.envelope.effect.effect_name}")
 
     def update(self):
         """

@@ -177,8 +177,8 @@ class ConfigCodeGenerator:
                 code += f"    effect={attr_name}[0],\n"
                 break
         
-        code += f"    min_value={envelope.min_value},\n"
-        code += f"    max_value={envelope.max_value},\n"
+        code += f"    midi_min={envelope.midi_min},\n"
+        code += f"    midi_max={envelope.midi_max},\n"
         code += f"    duration_ms={envelope.duration_ms},\n"
         code += ")"
         return code

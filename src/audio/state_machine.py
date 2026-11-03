@@ -7,7 +7,8 @@ from typing import Callable, Dict, List, Optional, Tuple
 from ..config import RandomProgressiveEffectManager
 from ..effects import MIDIMapper
 from ..midi import MIDIGenerator
-from ..types import AudioAnalysisFrame, EventTrigger, MIDIEvent
+from ..types import (AudioAnalysisFrame, AudioDataMapping, EventTrigger,
+                     MIDIEvent)
 from .tonality_mapper import TonalityMapper
 
 logger = logging.getLogger(__name__)
@@ -156,47 +157,43 @@ class AudioAnalysisStateMachine:
         # Process fast features
         if frame.fast and "fast" in self.triggers_config:
             fast_triggers = self._get_triggers_for_tier("fast")
-            if fast_triggers:
-                fast_events = MIDIMapper.create_midi_events(frame, fast_triggers)
-                events.extend(fast_events)
+            fast_events = self._process_tier_triggers(frame, fast_triggers)
+            events.extend(fast_events)
 
         # Process medium features
         if frame.medium and "medium" in self.triggers_config:
             medium_triggers = self._get_triggers_for_tier("medium")
-            if medium_triggers:
-                medium_events = MIDIMapper.create_midi_events(frame, medium_triggers)
-                events.extend(medium_events)
+            medium_events = self._process_tier_triggers(frame, medium_triggers)
+            events.extend(medium_events)
 
         # Process slow features
         if frame.slow and "slow" in self.triggers_config:
             slow_triggers = self._get_triggers_for_tier("slow")
-            if slow_triggers:
-                slow_events = MIDIMapper.create_midi_events(frame, slow_triggers)
-                events.extend(slow_events)
+            slow_events = self._process_tier_triggers(frame, slow_triggers)
+            events.extend(slow_events)
 
-            # Track key changes and send hue MIDI messages
-            if frame.slow.detected_key and frame.slow.detected_key != self.last_key:
-                self.last_key = frame.slow.detected_key
-                tonality = TonalityMapper.get_tonality(self.last_key)
-                if tonality:
-                    logger.info(
-                        f"Key changed to {self.last_key}: color={tonality.color}, "
-                        f"shape={tonality.shape}"
-                    )
-                    # Convert color to hue and send MIDI message
-                    new_hue = self.rgb_to_hue(tonality.color)
-                    hue_event = self._create_hue_event(new_hue)
-                    if hue_event:
-                        events.append(hue_event)
-                        self.current_hue = new_hue
-                        logger.info(f"Tonality hue set to {new_hue:.3f}")
+        # Track key changes and send hue MIDI messages (independent of slow triggers)
+        if frame.slow and frame.slow.detected_key and frame.slow.detected_key != self.last_key:
+            self.last_key = frame.slow.detected_key
+            tonality = TonalityMapper.get_tonality(self.last_key)
+            if tonality:
+                logger.info(
+                    f"Key changed to {self.last_key}: color={tonality.color}, "
+                    f"shape={tonality.shape}"
+                )
+                # Convert color to hue and send MIDI message
+                new_hue = self.rgb_to_hue(tonality.color)
+                hue_event = self._create_hue_event(new_hue)
+                if hue_event:
+                    events.append(hue_event)
+                    self.current_hue = new_hue
+                    logger.info(f"Tonality hue set to {new_hue:.3f}")
 
         # Process BPM estimates
         if frame.bpm_estimates and "bpm_beat" in self.triggers_config:
             bpm_triggers = self._get_triggers_for_tier("bpm_beat")
-            if bpm_triggers:
-                bpm_events = MIDIMapper.create_midi_events(frame, bpm_triggers)
-                events.extend(bpm_events)
+            bpm_events = self._process_tier_triggers(frame, bpm_triggers)
+            events.extend(bpm_events)
 
         # Process random progressive effects
         if self.random_effect_manager:
@@ -214,6 +211,28 @@ class AudioAnalysisStateMachine:
         # Transition to listening
         self.transition(StateMachineState.LISTENING)
 
+        return events
+
+    def _process_tier_triggers(self, frame: AudioAnalysisFrame, triggers: list) -> List[MIDIEvent]:
+        """
+        Process triggers for a tier.
+        
+        Handles both new AudioDataMapping format and legacy EventTrigger format.
+        Both get converted to MIDI events which are then sent with built-in smoothing.
+
+        Args:
+            frame: Current audio analysis frame
+            triggers: List of trigger configurations (AudioDataMapping or EventTrigger)
+
+        Returns:
+            List of MIDI events generated from triggers
+        """
+        logger.debug(f"_process_tier_triggers called with {len(triggers)} triggers")
+        for i, t in enumerate(triggers):
+            logger.debug(f"  Trigger {i}: {type(t).__name__}")
+        # Use MIDIMapper to process triggers - it handles both AudioDataMapping and EventTrigger
+        events = MIDIMapper.create_midi_events(frame, triggers)
+        logger.debug(f"_process_tier_triggers generated {len(events)} events")
         return events
 
     def get_current_tonality(self):
@@ -247,7 +266,7 @@ class AudioAnalysisStateMachine:
             stats.update({
                 "bass_energy": self.last_frame.medium.bass_energy,
                 "mid_energy": self.last_frame.medium.mid_energy,
-                "high_energy": self.last_frame.high_energy,
+                "high_energy": self.last_frame.medium.high_energy,
             })
 
         if self.last_frame.slow:

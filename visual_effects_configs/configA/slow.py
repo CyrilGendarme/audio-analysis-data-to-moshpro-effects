@@ -18,22 +18,28 @@ configA mappings:
 
 from src.effects.available import (GRAIN, HUE_CYCLE_AMOUNT, POSTERIZE,
                                    RGB_SHIFT, WOBBLE)
-from src.types import AudioDataMapping, EffectMapping
+from src.types import AudioDataMapping, EffectMapping, EventEnvelope
 
 # Map audio data fields to possible effects
 MAPPINGS = [
-    # Hue cycle amount - controlled by general intensity (average energy)
+    # Hue cycle amount - controlled by overall amplitude
+    # Maps 0.5-1.0 audio range to 64-127 MIDI range (half intensity minimum)
     AudioDataMapping(
-        analysis_field="slow.average_energy",
+        analysis_field="slow.overall_amplitude",
         possible_effects=[
             EffectMapping(
-                min_value=0.0,
+                min_value=0,
                 max_value=1.0,
+                midi_min=64,        # Output starts at 64 (half intensity)
+                midi_max=127,       # Output ends at 127 (full intensity)
                 effect=HUE_CYCLE_AMOUNT,
-                randomness=0.02,
+                randomness=0,
             ),
         ],
     ),
+    
+    
+    
     
     # Wobble - controlled by average energy (general intensity)
     AudioDataMapping(
@@ -42,8 +48,10 @@ MAPPINGS = [
             EffectMapping(
                 min_value=0.0,
                 max_value=1.0,
+                midi_min=20,          # Output starts at 0 (no wobble)
+                midi_max=89,        # Output ends at 127 (full wobble)
                 effect=WOBBLE,
-                randomness=0.02,
+                randomness=0,
             ),
         ],
     ),
@@ -56,7 +64,7 @@ MAPPINGS = [
                 min_value=0.0,
                 max_value=1.0,
                 effect=POSTERIZE,
-                randomness=0.02,
+                randomness=0,
             ),
         ],
     ),
@@ -68,25 +76,30 @@ MAPPINGS = [
             EffectMapping(
                 min_value=0.0,
                 max_value=1.0,
+                midi_min=0,          # Output starts at 0 (no grain)
+                midi_max=70,        # Output ends at 127 (full grain)
                 effect=GRAIN,
                 randomness=0.02,
             ),
         ],
     ),
+]
+
+# ============================================================================
+# Event-based: Trigger envelope effects on discrete events (beat)
+# ============================================================================
+EVENT_ENVELOPES = [
+    # RGB Shift pulse on beat detection
+    # When a beat is detected, RGB_SHIFT sweeps from 0→127→0 over 100ms
+    # This creates a visual "pulse" synchronized with the musical beat
     
-    # RGB Shift - on beat detection
-    AudioDataMapping(
-        analysis_field="slow.beat_detected",
-        possible_effects=[
-            EffectMapping(
-                min_value=0.0,
-                max_value=1.0,
-                effect=RGB_SHIFT,
-                threshold=0.5,  # Fire on beat detected (boolean)
-                randomness=0.1,
-            ),
-        ],
-    ),
+    # EventEnvelope(
+    #     event_type="beat",  # Triggered when beat_detected=True in audio events
+    #     effect=RGB_SHIFT[0],  # The effect to control (first element from list)
+    #     midi_min=0,         # Resting value (no shift)
+    #     midi_max=50,       # Peak value (full shift)
+    #     duration_ms=200,     # Total duration: 50ms attack + 50ms release
+    # ),
 ]
 
 # For backward compatibility with legacy EventTrigger-based code

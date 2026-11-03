@@ -49,25 +49,29 @@ class MIDIMapper:
         Interpolate value using rule of three (linear interpolation).
 
         Maps value from [from_min, from_max] range to [to_min, to_max] range.
+        Values outside the range are extrapolated using the same linear relationship.
 
         Args:
             value: Value to interpolate
-            from_min: Minimum of source range
-            from_max: Maximum of source range
+            from_min: Minimum of source range (defines start of linear mapping)
+            from_max: Maximum of source range (defines end of linear mapping)
             to_min: Minimum of target range
             to_max: Maximum of target range
 
         Returns:
-            Interpolated value clamped to [to_min, to_max]
+            Interpolated value (may be outside [to_min, to_max] for values outside source range).
+            Final MIDI clamping happens at the caller level.
         """
         if from_max == from_min:
             # If source range is zero, return midpoint of target
             return (to_min + to_max) / 2
 
-        # Normalize to 0-1
+        # Normalize to 0-1 (can be < 0 or > 1 for values outside range)
         normalized = (value - from_min) / (from_max - from_min)
-        # Clamp to 0-1
-        normalized = max(0.0, min(1.0, normalized))
+        # DO NOT CLAMP - allow extrapolation beyond the range
+        # This allows values below from_min or above from_max to map to values
+        # below to_min or above to_max, which are then clamped at the caller level
+        
         # Scale to target range
         result = to_min + normalized * (to_max - to_min)
 
@@ -231,12 +235,14 @@ class MIDIMapper:
                         logger.debug(f"      Cannot convert to numeric: {value}")
                         continue
                 
-                # Map to MIDI value
+                # Map to MIDI value using custom MIDI range if specified
                 midi_value = MIDIMapper._map_value_to_midi(
                     value,
                     effect_mapping.min_value,
                     effect_mapping.max_value,
-                    effect_mapping.randomness
+                    effect_mapping.randomness,
+                    effect_mapping.midi_min,
+                    effect_mapping.midi_max
                 )
                 
                 logger.debug(f"      MIDI value: {midi_value}")
@@ -300,40 +306,54 @@ class MIDIMapper:
         return events
 
     @staticmethod
-    def _map_value_to_midi(value: Any, min_val: float, max_val: float, randomness: float = 0.0) -> int:
+    def _map_value_to_midi(value: Any, min_val: float, max_val: float, randomness: float = 0.0, midi_min: int = 0, midi_max: int = 127) -> int:
         """
-        Map an audio value to MIDI (0-127).
+        Map an audio value to MIDI with custom output range.
 
         Args:
             value: Audio value to map
-            min_val: Minimum value in audio range
-            max_val: Maximum value in audio range
+            min_val: Minimum value in audio range (defines start of linear mapping)
+            max_val: Maximum value in audio range (defines end of linear mapping)
             randomness: Randomness factor (0-1)
+            midi_min: Minimum MIDI output value (default 0)
+            midi_max: Maximum MIDI output value (default 127)
 
         Returns:
-            MIDI value (0-127)
+            MIDI value (clamped to [midi_min, midi_max])
+            
+        Behavior:
+        - Audio value at min_val maps to midi_min
+        - Audio value at max_val maps to midi_max
+        - Audio value < min_val extrapolates/clamps to lower values
+        - Audio value > max_val extrapolates/clamps to higher values
+        
+        Example with min_val=0.5, max_val=1.0, midi_min=64, midi_max=127:
+        - audio=0.0 → MIDI 64 (clamped)
+        - audio=0.5 → MIDI 64
+        - audio=0.75 → MIDI 96 (interpolated)
+        - audio=1.0 → MIDI 127
         """
         if value is None:
-            return 0
+            return midi_min
 
         # Handle string values (like keys)
         if isinstance(value, str):
             # For keys, use hash to generate consistent but varied values
-            hash_val = abs(hash(value)) % 128
+            hash_val = abs(hash(value)) % (midi_max - midi_min + 1) + midi_min
             return hash_val
 
         # Convert to float for interpolation
         try:
             value = float(value)
         except (ValueError, TypeError):
-            return 0
+            return midi_min
 
-        # Interpolate using rule of three
-        midi_value = MIDIMapper.interpolate(value, min_val, max_val, 0, 127)
+        # Interpolate using rule of three with custom MIDI range
+        midi_value = MIDIMapper.interpolate(value, min_val, max_val, midi_min, midi_max)
 
         # Apply randomness
         if randomness > 0:
-            midi_value = MIDIMapper.apply_randomness(midi_value, randomness, 0, 127)
+            midi_value = MIDIMapper.apply_randomness(midi_value, randomness, midi_min, midi_max)
 
         # Clamp and convert to int
-        return int(max(0, min(127, midi_value)))
+        return int(max(midi_min, min(midi_max, midi_value)))

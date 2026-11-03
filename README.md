@@ -217,19 +217,32 @@ F# (6) → C# (7) → G# (8) → D# (9) → A# (10) → F (11)
 
 ## Audio Features Reference
 
-### Fast Features (~10Hz)
-Sent continuously, captures immediate onset and energy information:
+### Fast Features (every ~6ms hop, pushed at up to `MOSHPRO_API_MAX_PUSH_HZ`)
+Captures immediate onset, kick, beat and energy information:
 
 ```python
 {
     "timestamp_s": 12.34,
-    "onset_detected": true,              # Boolean
+    "onset_detected": true,              # True for a single hop only
     "onset_strength": 0.82,              # 0-1
-    "is_percussive_peak": true,
-    "percussive_peak_strength": 0.41,    # 0-1
-    "raw_energy": 0.41,                  # 0-1, RMS of ~10ms window
+    "is_percussive_peak": true,          # True for a single hop only
+    "percussive_peak_strength": 0.41,    # 0-1, held and decaying ~100 ms after a kick
+    "raw_energy": 0.41,                  # 0-1, RMS of the newest hop
+    "beat_detected": false,              # True for a single hop only
+    "beat_phase": 0.37,                  # 0 at a beat -> 1 just before the next
+    "beat_confidence": 0.8,              # 0-1 tracker lock quality
+    "tempo_bpm": 128.0,                  # or null
+    "predicted_next_beat_s": 12.71,      # or null
+    "predicted_next_beat_unix_s": 1762.. # or null
+    "audio_age_s": 0.02,
+    "onset_count": 812,                  # Running totals: compare between frames
+    "kick_count": 301,
+    "beat_count": 266,
 }
 ```
+
+Onset/beat envelopes fire when `onset_count` / `beat_count` increase, since a
+pushed frame usually misses the single-hop `*_detected` flags.
 
 ### Medium Features
 Mid-term frequency band energy:
@@ -242,6 +255,8 @@ Mid-term frequency band energy:
     "high_energy": 0.1,                  # 0-1, 4000-20000Hz
     "bass_energy_delta": 0.02,           # Change since last frame
     "overall_energy_delta": -0.01,
+    "custom_energy": 0.0,                # 0-1, band set in the analysis GUI
+    "custom_band_hz": null,              # [low, high] or null
 }
 ```
 
