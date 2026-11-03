@@ -11,6 +11,12 @@ from ..types import AudioDataMapping, EventEnvelope, EventTrigger, Tonality
 
 logger = logging.getLogger(__name__)
 
+# Config folders live at the project root; resolve them from here rather than
+# from the current working directory so the app can be launched from anywhere.
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_EFFECTS_PATH = PROJECT_ROOT / "visual_effects_configs"
+DEFAULT_TONALITY_PATH = PROJECT_ROOT / "tonality_configs"
+
 
 class ConfigLoader:
     """Loads configuration from Python files."""
@@ -151,7 +157,7 @@ class ConfigLoader:
         return envelopes
 
     @staticmethod
-    def load_visual_effects_config(config_name: str, base_path: str = "visual_effects_configs") -> Dict[str, Any]:
+    def load_visual_effects_config(config_name: str, base_path=DEFAULT_EFFECTS_PATH) -> Dict[str, Any]:
         """
         Load visual effects configuration for all tiers.
 
@@ -210,7 +216,7 @@ class ConfigLoader:
         return result
 
     @staticmethod
-    def load_tonality_config(config_name: str, base_path: str = "tonality_configs") -> Dict[str, Tonality]:
+    def load_tonality_config(config_name: str, base_path=DEFAULT_TONALITY_PATH) -> Dict[str, Tonality]:
         """
         Load tonality configuration with custom colors and shapes.
 
@@ -246,7 +252,7 @@ class ConfigLoader:
             return {}
 
     @staticmethod
-    def list_visual_effects_configs(base_path: str = "visual_effects_configs") -> List[str]:
+    def list_visual_effects_configs(base_path=DEFAULT_EFFECTS_PATH) -> List[str]:
         """
         List all available visual effects configurations.
 
@@ -264,7 +270,7 @@ class ConfigLoader:
         return sorted(configs)
 
     @staticmethod
-    def list_tonality_configs(base_path: str = "tonality_configs") -> List[str]:
+    def list_tonality_configs(base_path=DEFAULT_TONALITY_PATH) -> List[str]:
         """
         List all available tonality configurations.
 

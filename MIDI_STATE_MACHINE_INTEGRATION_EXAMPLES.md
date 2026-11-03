@@ -15,7 +15,7 @@ to create smooth MIDI value transitions for effects.
 
 ```python
 from src.types import AudioDataMapping, EffectMapping
-from src.available_moshpro_effects import ONSET_STRENGTH_EFFECTS
+from src.effects.available import ONSET_STRENGTH_EFFECTS
 
 # In fast.py visual effects config:
 MAPPINGS = [
@@ -39,7 +39,7 @@ MAPPINGS = [
 
 ```python
 from src.types import AudioDataMapping, EffectMapping
-from src.available_moshpro_effects import SPECTRAL_BASS_EFFECTS, SPECTRAL_MID_EFFECTS, SPECTRAL_HIGH_EFFECTS
+from src.effects.available import SPECTRAL_BASS_EFFECTS, SPECTRAL_MID_EFFECTS, SPECTRAL_HIGH_EFFECTS
 
 # In medium.py:
 MAPPINGS = [
@@ -86,7 +86,7 @@ MAPPINGS = [
 
 ```python
 from src.types import AudioDataMapping, EffectMapping
-from src.available_moshpro_effects import (
+from src.effects.available import (
     BPM_VALUE_EFFECTS,
     TEMPO_SYNC_EFFECTS,
     WOBBLE,

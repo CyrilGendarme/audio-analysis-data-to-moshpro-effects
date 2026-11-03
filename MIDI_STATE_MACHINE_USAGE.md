@@ -73,7 +73,7 @@ Example with faster coefficient:
 ### Example 1: Basic Setup (already in main.py)
 
 ```python
-from src.midi_effect_state import MIDIEffectStateManager
+from src.effects.state import MIDIEffectStateManager
 
 # In AudioToMIDIApp.__init__:
 self.effect_state_manager = MIDIEffectStateManager(self.midi_generator)

@@ -5,9 +5,9 @@ This file contains practical examples of using the tonality-based hue MIDI contr
 ## Example 1: Basic Usage in State Machine
 
 ```python
-from src.state_machine import AudioAnalysisStateMachine
-from src.midi_generator import MIDIGenerator
-from src.tonality_mapper import TonalityMapper
+from src.audio.state_machine import AudioAnalysisStateMachine
+from src.midi.generator import MIDIGenerator
+from src.audio.tonality_mapper import TonalityMapper
 from src.types import AudioAnalysisFrame, SlowFeatures
 
 # Initialize MIDI and state machine
@@ -39,8 +39,8 @@ print(f"Current hue: {current_hue}")  # Should be ~0.167 for D (yellow)
 ## Example 2: Tracking Hue Changes Over Time
 
 ```python
-from src.state_machine import AudioAnalysisStateMachine
-from src.midi_generator import MIDIGenerator
+from src.audio.state_machine import AudioAnalysisStateMachine
+from src.midi.generator import MIDIGenerator
 
 midi_gen = MIDIGenerator()
 midi_gen.connect()
@@ -74,8 +74,8 @@ async def process_audio_frame(frame):
 ## Example 3: Custom Hue Visualization
 
 ```python
-from src.state_machine import AudioAnalysisStateMachine
-from src.tonality_mapper import TonalityMapper
+from src.audio.state_machine import AudioAnalysisStateMachine
+from src.audio.tonality_mapper import TonalityMapper
 
 def visualize_tonality_wheel():
     """Print all tonality keys and their hues."""
@@ -131,7 +131,7 @@ F#     (127,   0, 255)      0.917        330°
 ## Example 4: RGB to Hue Conversion Tests
 
 ```python
-from src.state_machine import AudioAnalysisStateMachine
+from src.audio.state_machine import AudioAnalysisStateMachine
 
 def test_rgb_to_hue():
     """Test RGB to hue conversion."""
@@ -165,7 +165,7 @@ test_rgb_to_hue()
 ## Example 5: MIDI Event Generation
 
 ```python
-from src.state_machine import AudioAnalysisStateMachine
+from src.audio.state_machine import AudioAnalysisStateMachine
 from src.types import MIDIEvent
 
 def test_hue_event_creation():
@@ -216,8 +216,8 @@ Hue (0-1)    CC Value (0-127)    Hex
 
 ```python
 import asyncio
-from src.state_machine import AudioAnalysisStateMachine
-from src.midi_generator import MIDIGenerator
+from src.audio.state_machine import AudioAnalysisStateMachine
+from src.midi.generator import MIDIGenerator
 from src.types import AudioAnalysisFrame, SlowFeatures
 
 async def full_example():
@@ -272,8 +272,8 @@ async def full_example():
 ## Example 7: State Machine Query
 
 ```python
-from src.state_machine import AudioAnalysisStateMachine
-from src.midi_generator import MIDIGenerator
+from src.audio.state_machine import AudioAnalysisStateMachine
+from src.midi.generator import MIDIGenerator
 
 def query_state():
     """Query state machine information."""
@@ -303,7 +303,7 @@ query_state()
 ## Example 8: Error Handling
 
 ```python
-from src.state_machine import AudioAnalysisStateMachine
+from src.audio.state_machine import AudioAnalysisStateMachine
 import logging
 
 # Setup logging to see warnings
@@ -336,8 +336,8 @@ test_invalid_hue()
 
 ```python
 import asyncio
-from src.state_machine import AudioAnalysisStateMachine
-from src.midi_generator import MIDIGenerator
+from src.audio.state_machine import AudioAnalysisStateMachine
+from src.midi.generator import MIDIGenerator
 from src.types import AudioAnalysisFrame, SlowFeatures
 
 class KeyChangeMonitor:

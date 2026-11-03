@@ -2,13 +2,12 @@
 
 import logging
 from enum import Enum
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from ..config import RandomProgressiveEffectManager
 from ..effects import MIDIMapper
 from ..midi import MIDIGenerator
-from ..types import (AudioAnalysisFrame, AudioDataMapping, EventTrigger,
-                     MIDIEvent)
+from ..types import AudioAnalysisFrame, EventTrigger, MIDIEvent, Tonality
 from .tonality_mapper import TonalityMapper
 
 logger = logging.getLogger(__name__)
@@ -37,12 +36,15 @@ class AudioAnalysisStateMachine:
     # MIDI channel for hue control
     HUE_CONTROL_CHANNEL = 0
 
+    TIERS = ("fast", "medium", "slow", "bpm_beat")
+
     def __init__(
         self,
         midi_generator: MIDIGenerator,
         triggers_config: Dict[str, List[EventTrigger]],
         on_event_callback: Optional[Callable[[List[MIDIEvent]], None]] = None,
         random_effect_manager: Optional[RandomProgressiveEffectManager] = None,
+        tonalities: Optional[Dict[str, Tonality]] = None,
     ):
         """
         Initialize state machine.
@@ -52,6 +54,8 @@ class AudioAnalysisStateMachine:
             triggers_config: Dict mapping tier names to trigger lists
             on_event_callback: Called when MIDI events are generated
             random_effect_manager: Optional manager for random progressive effects
+            tonalities: Optional key -> Tonality overrides (e.g. from a tonality config);
+                keys not listed fall back to the built-in circle-of-fifths map
         """
         self.midi_generator = midi_generator
         self.triggers_config = triggers_config
@@ -62,6 +66,15 @@ class AudioAnalysisStateMachine:
         self.last_key: Optional[str] = None
         self.current_hue: Optional[float] = None  # 0-1 hue value
         self.active_notes: Dict[int, int] = {}  # note -> velocity mapping
+        self.tonalities: Dict[str, Tonality] = dict(tonalities or {})
+        # Triggers per tier, resolved once (the config does not change at runtime)
+        self._tier_triggers: Dict[str, list] = {
+            tier: self._get_triggers_for_tier(tier) for tier in self.TIERS
+        }
+        # Last version of each tier that was evaluated (see _tier_changed)
+        self._tier_versions: Dict[str, object] = {}
+        self.frames_processed = 0
+        self.tier_evaluations = 0
 
     @staticmethod
     def rgb_to_hue(rgb: Tuple[int, int, int]) -> float:
@@ -115,30 +128,51 @@ class AudioAnalysisStateMachine:
             return []
 
         tier_config = self.triggers_config[tier]
-        logger.debug(f"Tier '{tier}' config type: {type(tier_config).__name__}")
-        logger.debug(f"Tier '{tier}' config: {tier_config}")
 
         # New format: {"type": "...", "data": [...]}
         if isinstance(tier_config, dict) and "data" in tier_config:
-            data = tier_config["data"]
-            logger.debug(f"Extracted {len(data)} items from tier '{tier}' (new format)")
-            if data:
-                logger.debug(f"First item type: {type(data[0]).__name__}, value: {data[0]}")
-            return data
+            return list(tier_config["data"])
 
         # Legacy format: direct list
         if isinstance(tier_config, list):
-            logger.debug(f"Using {len(tier_config)} items from tier '{tier}' (legacy format)")
-            if tier_config:
-                logger.debug(f"First item type: {type(tier_config[0]).__name__}, value: {tier_config[0]}")
-            return tier_config
+            return list(tier_config)
 
         logger.warning(f"Unexpected tier config format for '{tier}': {type(tier_config).__name__}")
         return []
 
+    @staticmethod
+    def _tier_version(frame: AudioAnalysisFrame, tier: str):
+        """Identity of a tier's data in this frame, or None when the frame has none.
+
+        The API pushes the whole snapshot on every update (up to API_MAX_PUSH_HZ, i.e.
+        60-480 Hz) although medium/slow/BPM data only change every 25-1000 ms. Comparing
+        versions lets each tier's mappings run once per actual analysis update.
+        """
+        if tier == "bpm_beat":
+            if not frame.bpm_estimates and not frame.bpm_consensus:
+                return None
+            consensus = frame.bpm_consensus
+            return (
+                (consensus.bpm, consensus.confidence) if consensus else None,
+                tuple(sorted((name, est.bpm, est.confidence) for name, est in frame.bpm_estimates.items())),
+            )
+        features = getattr(frame, tier)
+        if features is None:
+            return None
+        return getattr(features, "timestamp_s", None) or id(features)
+
+    def _tier_changed(self, frame: AudioAnalysisFrame, tier: str) -> bool:
+        version = self._tier_version(frame, tier)
+        if version is None or self._tier_versions.get(tier) == version:
+            return False
+        self._tier_versions[tier] = version
+        return True
+
     async def process_frame(self, frame: AudioAnalysisFrame) -> List[MIDIEvent]:
         """
         Process an incoming audio analysis frame.
+
+        Each tier's triggers are evaluated only when that tier carries new data.
 
         Args:
             frame: AudioAnalysisFrame from API
@@ -147,70 +181,42 @@ class AudioAnalysisStateMachine:
             List of generated MIDI events
         """
         self.last_frame = frame
-
-        # Transition to processing
+        self.frames_processed += 1
         self.transition(StateMachineState.PROCESSING)
 
-        # Generate MIDI events from all applicable triggers
-        events = []
+        events: List[MIDIEvent] = []
 
-        # Process fast features
-        if frame.fast and "fast" in self.triggers_config:
-            fast_triggers = self._get_triggers_for_tier("fast")
-            fast_events = self._process_tier_triggers(frame, fast_triggers)
-            events.extend(fast_events)
-
-        # Process medium features
-        if frame.medium and "medium" in self.triggers_config:
-            medium_triggers = self._get_triggers_for_tier("medium")
-            medium_events = self._process_tier_triggers(frame, medium_triggers)
-            events.extend(medium_events)
-
-        # Process slow features
-        if frame.slow and "slow" in self.triggers_config:
-            slow_triggers = self._get_triggers_for_tier("slow")
-            slow_events = self._process_tier_triggers(frame, slow_triggers)
-            events.extend(slow_events)
+        for tier in self.TIERS:
+            triggers = self._tier_triggers[tier]
+            if triggers and self._tier_changed(frame, tier):
+                self.tier_evaluations += 1
+                events.extend(self._process_tier_triggers(frame, triggers))
 
         # Track key changes and send hue MIDI messages (independent of slow triggers)
         if frame.slow and frame.slow.detected_key and frame.slow.detected_key != self.last_key:
             self.last_key = frame.slow.detected_key
-            tonality = TonalityMapper.get_tonality(self.last_key)
+            tonality = self.get_tonality(self.last_key)
             if tonality:
-                logger.info(
-                    f"Key changed to {self.last_key}: color={tonality.color}, "
-                    f"shape={tonality.shape}"
-                )
-                # Convert color to hue and send MIDI message
                 new_hue = self.rgb_to_hue(tonality.color)
                 hue_event = self._create_hue_event(new_hue)
                 if hue_event:
                     events.append(hue_event)
                     self.current_hue = new_hue
-                    logger.info(f"Tonality hue set to {new_hue:.3f}")
+                logger.info(
+                    f"Key changed to {self.last_key}: color={tonality.color}, "
+                    f"shape={tonality.shape}, hue={new_hue:.3f}"
+                )
 
-        # Process BPM estimates
-        if frame.bpm_estimates and "bpm_beat" in self.triggers_config:
-            bpm_triggers = self._get_triggers_for_tier("bpm_beat")
-            bpm_events = self._process_tier_triggers(frame, bpm_triggers)
-            events.extend(bpm_events)
-
-        # Process random progressive effects
         if self.random_effect_manager:
-            random_events = self.random_effect_manager.update_from_frame(frame)
-            events.extend(random_events)
+            events.extend(self.random_effect_manager.update_from_frame(frame))
 
-        # Send all events
         if events:
-            logger.info(f"Generated {len(events)} MIDI events")
+            logger.debug(f"Generated {len(events)} MIDI events")
             self.midi_generator.send_events(events)
-
             if self.on_event_callback:
                 self.on_event_callback(events)
 
-        # Transition to listening
         self.transition(StateMachineState.LISTENING)
-
         return events
 
     def _process_tier_triggers(self, frame: AudioAnalysisFrame, triggers: list) -> List[MIDIEvent]:
@@ -227,13 +233,12 @@ class AudioAnalysisStateMachine:
         Returns:
             List of MIDI events generated from triggers
         """
-        logger.debug(f"_process_tier_triggers called with {len(triggers)} triggers")
-        for i, t in enumerate(triggers):
-            logger.debug(f"  Trigger {i}: {type(t).__name__}")
-        # Use MIDIMapper to process triggers - it handles both AudioDataMapping and EventTrigger
         events = MIDIMapper.create_midi_events(frame, triggers)
-        logger.debug(f"_process_tier_triggers generated {len(events)} events")
         return events
+
+    def get_tonality(self, key: str) -> Optional[Tonality]:
+        """Tonality for a key: configured overrides first, then the built-in map."""
+        return self.tonalities.get(key) or TonalityMapper.get_tonality(key)
 
     def get_current_tonality(self):
         """Get current detected tonality information."""
@@ -244,9 +249,9 @@ class AudioAnalysisStateMachine:
         if not key:
             return None
 
-        return TonalityMapper.get_tonality(key)
+        return self.get_tonality(key)
 
-    def get_frame_stats(self) -> Dict[str, any]:
+    def get_frame_stats(self) -> Dict[str, Any]:
         """Get statistics about processed frames."""
         if not self.last_frame:
             return {}
@@ -316,6 +321,7 @@ class AudioAnalysisStateMachine:
         self.last_key = None
         self.current_hue = None
         self.active_notes = {}
+        self._tier_versions.clear()
         self.midi_generator.panic()
         logger.info("State machine reset")
 

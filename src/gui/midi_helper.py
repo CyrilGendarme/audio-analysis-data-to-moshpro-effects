@@ -16,21 +16,10 @@ import mido
 
 from ..effects import available as available_moshpro_effects
 from ..effects import get_all_channel_code_pairs
+from ..midi.ports import get_midi_output_matching_regex  # noqa: F401 (re-exported)
 from ..types import MoshProEffect
 
 
-def get_midi_output_matching_regex(regex_pattern: str) -> Optional[str]:
-    """
-    Find a MIDI output port name matching the given regex pattern.
-    """
-    output_names = mido.get_output_names()
-    pattern = re.compile(regex_pattern, re.IGNORECASE)
-
-    for name in output_names:
-        if pattern.search(name):
-            return name
-
-    return None
 
 
 class MIDIHelperGUI:

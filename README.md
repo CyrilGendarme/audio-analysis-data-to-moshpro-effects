@@ -9,37 +9,40 @@ A Python application that connects to the **MoshPro audio analysis API**, consum
 - **MIDI Mapper**: Linear interpolation ("rule of three") with optional randomness for value mapping
 - **Config-Based Triggers**: Define custom events in Python config files
 - **Tonality Mapper**: Maps detected keys to colors and shapes on the **Circle of Fifths**
-- **Multi-Tier Support**: Process fast (10Hz), medium, slow, and BPM analysis features
+- **Multi-Tier Support**: Process fast (up to 480 Hz), medium, slow, and BPM analysis features
 - **Modular Architecture**: Clean separation of concerns with extensible components
 
 ## Project Structure
 
 ```
 audio-analysis-data-to-moshpro-effects/
-├── main.py                           # Main entry point
-├── requirements.txt                  # Python dependencies
-├── README.md                        # This file
-│
-├── src/                             # Main package
-│   ├── __init__.py
-│   ├── types.py                     # Data structures
-│   ├── websocket_receiver.py        # WebSocket client
-│   ├── state_machine.py             # Frame processing state machine
-│   ├── midi_mapper.py               # Feature to MIDI mapping
-│   ├── midi_generator.py            # MIDI output handling
-│   ├── config_loader.py             # Load configs from Python files
-│   └── tonality_mapper.py           # Key to color/shape mapping
-│
-├── visual_effects_configs/          # Visual effects configurations
-│   └── configA/                     # Example configuration set
-│       ├── fast.py                  # Fast features triggers
-│       ├── medium.py                # Medium features triggers
-│       ├── slow.py                  # Slow features triggers
-│       └── bpm_beat.py              # BPM/beat triggers
-│
-└── tonality_configs/                # Tonality configurations
-    └── config_1.py                  # Wheel of Fifths color/shape mapping
+├── main.py                        # Entry point (AudioToMIDIApp)
+├── gui_helper.py                  # Launches the MIDI Helper GUI
+├── effects_config_gui_launcher.py # Launches the Effects Config GUI
+├── ensure_loop_midi_setup.bat     # Starts loopMIDI / creates the virtual port (Windows)
+├── src/
+│   ├── app/       # Startup helpers: .env, logging, loopMIDI, 1 ms timer
+│   ├── audio/     # WebSocketReceiver, AudioAnalysisStateMachine, TonalityMapper
+│   ├── config/    # ConfigLoader, preset exporter, random progressive effects
+│   ├── effects/   # Available MoshPro effects, MIDIMapper, envelope state manager
+│   ├── gui/       # Tk GUIs (effects config, MIDI helper, error dialogs)
+│   ├── midi/      # MIDIGenerator (non-blocking CC glides), port discovery
+│   └── types/     # Dataclasses for frames, mappings, envelopes
+├── tests/                         # pytest suite (python -m pytest)
+├── visual_effects_configs/configA # fast / medium / slow / bpm_beat tier files
+└── tonality_configs/              # Key -> colour/shape maps
 ```
+
+## How frames flow
+
+1. The analysis API pushes its full snapshot on `/ws` up to `API_MAX_PUSH_HZ` times a second (60-480 Hz depending on its latency profile).
+2. `WebSocketReceiver` drains the socket continuously and processes only the **newest** snapshot; superseded ones are skipped, so latency never builds up and the API is never held back.
+3. `AudioAnalysisStateMachine` evaluates each tier's mappings only when that tier carries new data (its `timestamp_s` changed): slow/medium values arrive every 25-250 ms even though they are re-pushed with every fast update.
+4. Onset/beat envelopes fire when `fast.onset_count` / `beat_count` increase, and are rendered on wall-clock time (a 100 ms envelope lasts 100 ms at any push rate).
+5. `MIDIGenerator` glides CC values in background tasks (latest value wins) and never re-sends a value the port already holds.
+6. If the API goes away after a successful connection the app reconnects automatically (1 s → 10 s backoff). Before the first connection it asks, after 3 failed attempts, whether to keep retrying.
+
+A summary line (frames processed/skipped, tier evaluations, MIDI messages) is logged every 30 s.
 
 ## Installation
 
@@ -117,7 +120,7 @@ Visual effects configurations define triggers that map audio features to MIDI ev
 **File Structure**: `visual_effects_configs/{config_name}/{tier}.py`
 
 **Tiers**:
-- `fast.py` - 10Hz features (onset, percussive peaks, raw energy)
+- `fast.py` - fast features (every hop) (onset, percussive peaks, raw energy)
 - `medium.py` - Mid-term features (bass/mid/high energy bands)
 - `slow.py` - Long-term features (overall amplitude, beat, spectral density, key)
 - `bpm_beat.py` - BPM consensus and beat detection
@@ -456,14 +459,14 @@ Warning: No MIDI outputs available, creating virtual port
 If config loading fails:
 1. Check Python syntax: `python -m py_compile visual_effects_configs/configA/fast.py`
 2. Verify TRIGGERS list exists and contains EventTrigger objects
-3. Check field names against `src/types.py`
+3. Check field names against `src/types/definitions.py`
 
 ## Advanced Features
 
 ### Panic (All Notes Off)
 
 ```python
-midi_generator.panic([0, 1, 2])  # Send panic on channels 0, 1, 2
+midi_generator.panic([0, 1, 2])  # All Notes Off (CC 123) on channels 0, 1, 2
 ```
 
 ### Custom State Machine Callbacks
@@ -487,9 +490,9 @@ frame = await receiver.get_current_frame()  # One-shot pull
 
 ## Performance Notes
 
-- **Frame Rate**: WebSocket pushes frames at ~10Hz (configurable in MoshPro API)
+- **Frame Rate**: the API pushes up to `API_MAX_PUSH_HZ` (60-480 Hz); stale frames are skipped, not queued
 - **Processing**: Frame processing is asynchronous and doesn't block WebSocket receiver
-- **MIDI Output**: Buffered internally by mido library
+- **MIDI Output**: unchanged CC values are not re-sent; glides run in the background
 - **Memory**: Minimal footprint (<10MB), no audio data stored
 
 ## Logging
@@ -501,17 +504,23 @@ import logging
 logging.basicConfig(level=logging.DEBUG)  # DEBUG, INFO, WARNING, ERROR
 ```
 
-Or via environment:
+Or via environment (also read from `.env`):
 ```bash
 export LOGLEVEL=DEBUG
 python main.py
+```
+
+## Tests
+
+```bash
+python -m pytest
 ```
 
 ## Contributing
 
 To add new features:
 
-1. **New Trigger Type**: Add field to `EventTrigger` in `src/types.py`
+1. **New Trigger Type**: Add field to `EventTrigger` in `src/types/definitions.py`
 2. **New Analysis Tier**: Add tier config files to `visual_effects_configs/{config}/`
 3. **New Color Scheme**: Create new file in `tonality_configs/`
 4. **Custom Behavior**: Extend `AudioAnalysisStateMachine`

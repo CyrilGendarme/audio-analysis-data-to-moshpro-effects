@@ -1,34 +1,70 @@
 """
 Application initialization and setup utilities.
-
-Utilities for initializing MIDI, effects, and tonality configurations.
 """
 
 import logging
+import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Optional
 
 logger = logging.getLogger(__name__)
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
+def load_env():
+    """Load a ``.env`` file from the project root, if python-dotenv is installed.
+
+    Variables already set in the environment take precedence.
+    """
+    try:
+        from dotenv import load_dotenv
+    except ImportError:
+        return
+    load_dotenv(PROJECT_ROOT / ".env", override=False)
+
+
+def configure_logging(level: str | None = None):
+    """Configure root logging from ``level`` or the LOGLEVEL env var (default INFO)."""
+    name = (level or os.getenv("LOGLEVEL", "INFO")).upper()
+    logging.basicConfig(
+        level=getattr(logging, name, logging.INFO),
+        format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+    )
+
+
+def enable_high_resolution_timer() -> bool:
+    """Ask Windows for a 1 ms system timer for the lifetime of the process.
+
+    asyncio sleeps on Windows otherwise round up to the ~15.6 ms default tick,
+    which coarsens CC glides (10 ms steps) and envelope rendering (4 ms ticks).
+    The request is released automatically when the process exits.
+    """
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+
+        return ctypes.windll.winmm.timeBeginPeriod(1) == 0
+    except Exception as e:  # pragma: no cover - platform specific
+        logger.debug(f"High resolution timer unavailable: {e}")
+        return False
 
 
 def ensure_loop_midi_setup():
     """
-    Ensure loopMIDI is running and virtual MIDI port is configured.
+    Ensure loopMIDI is running and the virtual MIDI port is configured.
 
-    This runs the ensure_loop_midi_setup.bat batch file to:
-    - Start loopMIDI if not already running
-    - Create the "Audio Analysis To Moshpro" virtual MIDI port
+    Runs ensure_loop_midi_setup.bat (project root), which:
+    - Starts loopMIDI if not already running
+    - Creates the "Audio Analysis To Moshpro" virtual MIDI port
     """
     if sys.platform != "win32":
-        logger.warning(
-            "loopMIDI setup is Windows-only, skipping on non-Windows platform"
-        )
+        logger.info("loopMIDI setup is Windows-only, skipping")
         return
 
-    batch_file = Path(__file__).parent.parent / "ensure_loop_midi_setup.bat"
-
+    batch_file = PROJECT_ROOT / "ensure_loop_midi_setup.bat"
     if not batch_file.exists():
         logger.warning(f"loopMIDI setup batch file not found: {batch_file}")
         return
@@ -36,9 +72,8 @@ def ensure_loop_midi_setup():
     try:
         logger.info("Running loopMIDI setup...")
         result = subprocess.run(
-            [str(batch_file)], shell=True, capture_output=True, text=True, timeout=10
+            [str(batch_file)], shell=True, capture_output=True, text=True, timeout=15
         )
-
         if result.returncode == 0:
             logger.info("loopMIDI setup completed successfully")
             if result.stdout:
@@ -54,32 +89,24 @@ def ensure_loop_midi_setup():
 
 
 def validate_config_names(effects_config: str, tonality_config: str) -> bool:
-    """
-    Validate that configuration files exist.
-    
-    Args:
-        effects_config: Visual effects configuration name
-        tonality_config: Tonality configuration name
-        
-    Returns:
-        True if both configs exist, False otherwise
-    """
-    # This is a placeholder - actual validation would check for config files
-    return bool(effects_config and tonality_config)
+    """Check that the named effects and tonality configs exist on disk."""
+    from ..config.loader import DEFAULT_EFFECTS_PATH, DEFAULT_TONALITY_PATH
+
+    return (DEFAULT_EFFECTS_PATH / effects_config).is_dir() and (
+        DEFAULT_TONALITY_PATH / f"{tonality_config}.py"
+    ).is_file()
 
 
 def get_app_config() -> dict:
-    """
-    Get default application configuration.
-    
-    Returns:
-        Dictionary with default app configuration
-    """
+    """Application configuration from the environment (with defaults)."""
     return {
-        "effects_config": "configA",
-        "tonality_config": "config_1",
-        "api_host": "127.0.0.1",
-        "api_port": 8768,
-        "midi_output": None,
-        "log_level": "INFO",
+        "effects_config": os.getenv("EFFECTS_CONFIG", "configA"),
+        "tonality_config": os.getenv("TONALITY_CONFIG", "config_1"),
+        "api_host": os.getenv("MOSHPRO_API_HOST", "127.0.0.1"),
+        "api_port": int(os.getenv("MOSHPRO_API_PORT", "8768")),
+        "midi_output": os.getenv("MIDI_OUTPUT", "Audio Analysis To Moshpro") or None,
+        "midi_smoothing_steps": int(os.getenv("MIDI_SMOOTHING_STEPS", "100")),
+        "midi_smoothing_delay": float(os.getenv("MIDI_SMOOTHING_DELAY", "0.01")),
+        "midi_smoothing_value_per_step": int(os.getenv("MIDI_SMOOTHING_VALUE_PER_STEP", "3")),
+        "log_level": os.getenv("LOGLEVEL", "INFO"),
     }

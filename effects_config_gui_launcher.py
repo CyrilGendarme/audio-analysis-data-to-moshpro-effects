@@ -20,7 +20,7 @@ from pathlib import Path
 src_path = Path(__file__).parent / "src"
 sys.path.insert(0, str(src_path.parent))
 
-from src.effects_config_gui import launch_effects_config_gui
+from src.gui.effects_config import launch_effects_config_gui
 
 
 if __name__ == "__main__":

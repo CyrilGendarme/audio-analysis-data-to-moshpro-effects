@@ -11,7 +11,7 @@ Progressive effects are:
 - Independent of regular audio-triggered effects
 """
 
-from src.random_progressive_effects import ProgressiveEffect, ProgressiveEffectType
+from src.config.random_effects import ProgressiveEffect, ProgressiveEffectType
 
 # Trigger frequency for random progressive effects
 # Probability (0.0-1.0) that an effect triggers at each bar boundary

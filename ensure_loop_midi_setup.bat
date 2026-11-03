@@ -9,15 +9,14 @@ if errorlevel 1 (
     echo loopMIDI not running ^> starting it...
     if not "%DRY_RUN%"=="1" (
         start "" "C:\Program Files (x86)\Tobias Erichsen\loopMIDI\loopMIDI.exe"
+        REM Give loopMIDI time to start, only when we just launched it.
+        REM ping instead of timeout: timeout fails when stdin is redirected.
+        ping -n 4 127.0.0.1 >nul
+    ) else (
+        echo DRY RUN: skipping loopMIDI startup wait.
     )
 ) else (
     echo loopMIDI already running.
-)
-
-if not "%DRY_RUN%"=="1" (
-    timeout /t 3 >nul
-) else (
-    echo DRY RUN: skipping loopMIDI startup wait.
 )
 
 REM --- Ensure virtual MIDI ports exist in loopMIDI registry ---

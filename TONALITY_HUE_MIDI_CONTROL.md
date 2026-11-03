@@ -123,9 +123,9 @@ Tonality hue set to 0.167
 ### Example 1: Simple Key Change Processing
 
 ```python
-from src.state_machine import AudioAnalysisStateMachine
-from src.midi_generator import MIDIGenerator
-from src.tonality_mapper import TonalityMapper
+from src.audio.state_machine import AudioAnalysisStateMachine
+from src.midi.generator import MIDIGenerator
+from src.audio.tonality_mapper import TonalityMapper
 
 # Setup
 midi_gen = MIDIGenerator()
@@ -150,13 +150,13 @@ print(f"Current hue: {current_hue}")  # 0.167
 ### Example 2: Hue Visualization
 
 ```python
-from src.state_machine import AudioAnalysisStateMachine
+from src.audio.state_machine import AudioAnalysisStateMachine
 
 # Create a hue color wheel
 hues_by_key = {}
 for key_name in ["C", "G", "D", "A", "E", "B", "F#", "C#", 
                  "G#", "D#", "A#", "F", "Cm", "Gm", "Dm", "Am"]:
-    from src.tonality_mapper import TonalityMapper
+    from src.audio.tonality_mapper import TonalityMapper
     tonality = TonalityMapper.get_tonality(key_name)
     if tonality:
         hue = AudioAnalysisStateMachine.rgb_to_hue(tonality.color)

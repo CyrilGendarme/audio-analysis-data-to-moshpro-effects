@@ -2,6 +2,7 @@
 
 import logging
 import random
+import zlib
 from typing import Any, Dict, Union
 
 from ..types import (AudioAnalysisFrame, AudioDataMapping, EffectMapping,
@@ -171,12 +172,7 @@ class MIDIMapper:
         if not triggers:
             return events
 
-        logger.debug(f"Processing {len(triggers)} triggers/mappings")
-        
-        for i, trigger in enumerate(triggers):
-            trigger_type = type(trigger).__name__
-            logger.debug(f"Processing item {i}: type={trigger_type}")
-
+        for trigger in triggers:
             # Handle new AudioDataMapping format
             if isinstance(trigger, AudioDataMapping):
                 events.extend(MIDIMapper._process_audio_data_mapping(frame, trigger))
@@ -186,7 +182,7 @@ class MIDIMapper:
                 events.extend(MIDIMapper._process_event_trigger(frame, trigger))
             
             else:
-                logger.warning(f"Unknown trigger type: {trigger_type}, skipping")
+                logger.warning(f"Unknown trigger type: {type(trigger).__name__}, skipping")
 
         return events
 
@@ -207,7 +203,7 @@ class MIDIMapper:
         try:
             # Get the audio value for this mapping
             value = MIDIMapper.get_nested_value(frame, mapping.analysis_field)
-            logger.info(f"  📊 Mapping '{mapping.analysis_field}' = {value}")
+            logger.debug(f"  📊 Mapping '{mapping.analysis_field}' = {value}")
             
             if value is None:
                 return events
@@ -258,7 +254,7 @@ class MIDIMapper:
                         control_value=midi_value,
                     )
                     events.append(event)
-                    logger.info(
+                    logger.debug(
                         f"      ✨ {effect.effect_name} (ch={effect.channel}, cc={effect.midi_code}, value={midi_value})"
                     )
         
@@ -295,7 +291,7 @@ class MIDIMapper:
                 )
 
                 events.append(event)
-                logger.info(
+                logger.debug(
                     f"      ✨ {trigger.event_name} (ch={trigger.channel}, "
                     f"cc={trigger.midi_code}, value={midi_value})"
                 )
@@ -338,9 +334,9 @@ class MIDIMapper:
 
         # Handle string values (like keys)
         if isinstance(value, str):
-            # For keys, use hash to generate consistent but varied values
-            hash_val = abs(hash(value)) % (midi_max - midi_min + 1) + midi_min
-            return hash_val
+            # For keys, use a stable hash (str hash() is randomized per process)
+            # so a given key maps to the same MIDI value on every run
+            return zlib.crc32(value.encode("utf-8")) % (midi_max - midi_min + 1) + midi_min
 
         # Convert to float for interpolation
         try:

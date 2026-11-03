@@ -7,9 +7,9 @@ This example shows how to integrate random progressive effects into your main ap
 ```python
 # In main.py or your app initialization
 
-from src.random_progressive_effects import RandomProgressiveEffectManager
-from src.state_machine import AudioAnalysisStateMachine
-from src.midi_generator import MIDIGenerator
+from src.config.random_effects import RandomProgressiveEffectManager
+from src.audio.state_machine import AudioAnalysisStateMachine
+from src.midi.generator import MIDIGenerator
 from visual_effects_configs.progressive import (
     PROGRESSIVE_EFFECTS,
     RANDOM_EFFECTS_TRIGGER_FREQUENCY,
@@ -248,7 +248,7 @@ Test the random effects system without live audio.
 
 ```python
 import time
-from src.random_progressive_effects import RandomProgressiveEffectManager
+from src.config.random_effects import RandomProgressiveEffectManager
 
 # Create manager with 100% trigger frequency for testing
 test_manager = RandomProgressiveEffectManager(

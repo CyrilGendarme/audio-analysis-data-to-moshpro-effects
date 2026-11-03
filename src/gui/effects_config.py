@@ -17,11 +17,13 @@ from tkinter import messagebox, simpledialog, ttk
 from typing import Any, Dict
 
 from ..config import ConfigLoader, MoshProPresetExporter
+from ..config.loader import DEFAULT_EFFECTS_PATH
 from ..effects import available as available_moshpro_effects
 from ..effects import get_all_channel_code_pairs
 from ..types import (AudioDataMapping, EffectMapping, EventEnvelope,
                      MoshProEffect)
-from .file_operations import ConfigCodeGenerator, ConfigFileOperations
+from .file_operations import (ConfigCodeGenerator, ConfigFileOperations,
+                              item_matches_envelope, item_matches_field)
 from .widgets import (AUDIO_FEATURES, EnvelopesTabBuilder, ExportTabBuilder,
                       MappingsTabBuilder)
 
@@ -35,13 +37,13 @@ class EffectsConfigGUI:
         self.root = root
         self.root.title("Visual Effects Configuration")
         self.root.geometry("1200x800")
-        
+
         # Load available MoshPro effects
         self.moshpro_effects = self._load_moshpro_effects()
-        
+
         self.current_config_name = tk.StringVar()
-        self.config_path = Path("visual_effects_configs")
-        
+        self.config_path = DEFAULT_EFFECTS_PATH
+
         self._build_ui()
         self._load_config_list()
 
@@ -50,12 +52,12 @@ class EffectsConfigGUI:
         # Top frame: Config selection and management
         top_frame = ttk.Frame(self.root)
         top_frame.pack(side=tk.TOP, fill=tk.X, padx=5, pady=5)
-        
+
         ttk.Label(top_frame, text="Config:").pack(side=tk.LEFT, padx=5)
         self.config_combo = ttk.Combobox(top_frame, textvariable=self.current_config_name, width=30)
         self.config_combo.pack(side=tk.LEFT, padx=5)
         self.config_combo.bind("<<ComboboxSelected>>", self._on_config_selected)
-        
+
         ttk.Button(top_frame, text="New Config", command=self._create_new_config).pack(side=tk.LEFT, padx=2)
         ttk.Button(top_frame, text="Delete Config", command=self._delete_config).pack(side=tk.LEFT, padx=2)
         ttk.Button(top_frame, text="Reload", command=self._load_config_list).pack(side=tk.LEFT, padx=2)
@@ -63,19 +65,19 @@ class EffectsConfigGUI:
         # Main content: Notebook with tabs
         notebook = ttk.Notebook(self.root)
         notebook.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
-        
+
         # Tab 1: Continuous Mappings
         mappings_frame = ttk.Frame(notebook)
         notebook.add(mappings_frame, text="Continuous Mappings")
         self.mappings_w = MappingsTabBuilder.build_tab(mappings_frame, self.moshpro_effects)
         self._bind_mappings_handlers()
-        
+
         # Tab 2: Event Envelopes
         envelopes_frame = ttk.Frame(notebook)
         notebook.add(envelopes_frame, text="Event Envelopes")
         self.envelopes_w = EnvelopesTabBuilder.build_tab(envelopes_frame, self.moshpro_effects)
         self._bind_envelopes_handlers()
-        
+
         # Tab 3: Export to MoshPro
         export_frame = ttk.Frame(notebook)
         notebook.add(export_frame, text="Export to MoshPro")
@@ -94,7 +96,7 @@ class EffectsConfigGUI:
                 child.config(command=self._remove_mapping_effect)
             elif isinstance(child, ttk.Button) and child.cget('text') == 'Save Mapping':
                 child.config(command=self._save_mapping)
-        
+
         w['mappings_list'].bind("<<ListboxSelect>>", self._on_mapping_selected)
         # Find and bind remove mapping button
         for child in w['mappings_list'].master.winfo_children():
@@ -111,7 +113,7 @@ class EffectsConfigGUI:
         for child in w['selected_event_label'].master.winfo_children():
             if isinstance(child, ttk.Button) and child.cget('text') == 'Save Envelope':
                 child.config(command=self._save_envelope)
-        
+
         w['envelopes_list'].bind("<<ListboxSelect>>", self._on_envelope_selected)
         # Find and bind remove button
         for child in w['envelopes_list'].master.winfo_children():
@@ -162,17 +164,20 @@ class EffectsConfigGUI:
         # Display mappings
         w = self.mappings_w
         w['mappings_list'].delete(0, tk.END)
-        for mapping in config_data.get("mappings", []):
-            if isinstance(mapping, AudioDataMapping):
-                w['mappings_list'].insert(tk.END, f"{mapping.analysis_field}")
-        
+        for tier, tier_config in config_data.items():
+            if tier.startswith("__") or not isinstance(tier_config, dict):
+                continue
+            for mapping in tier_config.get("data", []):
+                if isinstance(mapping, AudioDataMapping):
+                    w['mappings_list'].insert(tk.END, f"{mapping.analysis_field}")
+
         # Display envelopes
         w = self.envelopes_w
         w['envelopes_list'].delete(0, tk.END)
         for envelope in config_data.get("__envelopes__", []):
             if isinstance(envelope, EventEnvelope):
                 w['envelopes_list'].insert(
-                    tk.END, 
+                    tk.END,
                     f"{envelope.event_type} → {envelope.effect.effect_name} ({envelope.duration_ms}ms)"
                 )
 
@@ -181,35 +186,35 @@ class EffectsConfigGUI:
         dialog = tk.Toplevel(self.root)
         dialog.title("New Configuration")
         dialog.geometry("300x100")
-        
+
         ttk.Label(dialog, text="Config Name:").pack(padx=10, pady=5)
         name_var = tk.StringVar()
         ttk.Entry(dialog, textvariable=name_var, width=30).pack(padx=10, pady=5)
-        
+
         def create():
             name = name_var.get().strip()
             if not name:
                 messagebox.showwarning("Error", "Config name cannot be empty")
                 return
-            
+
             config_dir = self.config_path / name
             if config_dir.exists():
                 messagebox.showwarning("Error", "Config already exists")
                 return
-            
+
             config_dir.mkdir(parents=True, exist_ok=True)
-            
+
             # Create tier files
             for tier in ["fast", "medium", "slow", "bpm_beat"]:
                 tier_file = config_dir / f"{tier}.py"
                 tier_file.write_text(f'"""{tier} features configuration."""\n\nMAPPINGS = []\nEVENT_ENVELOPES = []\nTRIGGERS = []\n')
-            
+
             messagebox.showinfo("Success", f"Config '{name}' created")
             self._load_config_list()
             self.current_config_name.set(name)
             self._on_config_selected()
             dialog.destroy()
-        
+
         ttk.Button(dialog, text="Create", command=create).pack(padx=10, pady=10)
 
     def _delete_config(self):
@@ -218,7 +223,7 @@ class EffectsConfigGUI:
         if not config_name:
             messagebox.showwarning("Error", "No config selected")
             return
-        
+
         if messagebox.askyesno("Confirm", f"Delete '{config_name}'?"):
             config_dir = self.config_path / config_name
             shutil.rmtree(config_dir)
@@ -254,12 +259,12 @@ class EffectsConfigGUI:
         if feature_name == "(None)":
             messagebox.showwarning("Error", "No feature selected")
             return
-        
+
         config_name = self.current_config_name.get()
         if not config_name:
             messagebox.showwarning("Error", "No config selected")
             return
-        
+
         # Get effects from tree
         effects = []
         effect_names = []
@@ -268,11 +273,11 @@ class EffectsConfigGUI:
             if effect_name in self.moshpro_effects:
                 effects.append(self.moshpro_effects[effect_name])
                 effect_names.append(effect_name)
-        
+
         if not effects:
             messagebox.showwarning("Error", "No effects selected")
             return
-        
+
         # Create mapping
         mapping = AudioDataMapping(
             analysis_field=feature_name,
@@ -286,23 +291,19 @@ class EffectsConfigGUI:
                 )
             ]
         )
-        
+
         # Determine tier and save
         tier = ConfigCodeGenerator.get_tier_from_feature(feature_name)
         try:
             file_content = ConfigFileOperations.read_tier_file(self.config_path, config_name, tier)
             file_content = ConfigFileOperations.add_imports_to_file(file_content, effect_names)
-            before, items, after = ConfigFileOperations.parse_list_content(file_content, "MAPPINGS")
+            _, items, _ = ConfigFileOperations.parse_list_content(file_content, "MAPPINGS")
             mapping_code = ConfigCodeGenerator.mapping_to_code(mapping, config_name)
-            
-            new_content = f"{before}MAPPINGS = [\n"
-            for item in items + [mapping_code]:
-                new_content += f"    {item},\n"
-            new_content += f"]{after}"
-            
+            new_content = ConfigFileOperations.replace_list(file_content, "MAPPINGS", items + [mapping_code])
+
             ConfigFileOperations.write_tier_file(self.config_path, config_name, tier, new_content)
             messagebox.showinfo("Success", f"Mapping saved for {feature_name}")
-            
+
             w['mapping_effects_tree'].delete(*w['mapping_effects_tree'].get_children())
             w['mapping_min_val'].set(0.0)
             w['mapping_max_val'].set(1.0)
@@ -321,24 +322,20 @@ class EffectsConfigGUI:
         if not selection:
             messagebox.showwarning("Error", "No mapping selected")
             return
-        
+
         config_name = self.current_config_name.get()
         if not config_name:
             messagebox.showwarning("Error", "No config selected")
             return
-        
+
         try:
             feature_name = w['mappings_list'].get(selection[0]).strip()
             tier = ConfigCodeGenerator.get_tier_from_feature(feature_name)
             file_content = ConfigFileOperations.read_tier_file(self.config_path, config_name, tier)
-            before, items, after = ConfigFileOperations.parse_list_content(file_content, "MAPPINGS")
-            
-            filtered_items = [item for item in items if f"analysis_field='{feature_name}'" not in item]
-            new_content = f"{before}MAPPINGS = [\n"
-            for item in filtered_items:
-                new_content += f"    {item},\n"
-            new_content += f"]{after}"
-            
+            _, items, _ = ConfigFileOperations.parse_list_content(file_content, "MAPPINGS")
+            filtered_items = [item for item in items if not item_matches_field(item, feature_name)]
+            new_content = ConfigFileOperations.replace_list(file_content, "MAPPINGS", filtered_items)
+
             ConfigFileOperations.write_tier_file(self.config_path, config_name, tier, new_content)
             messagebox.showinfo("Success", f"Mapping removed for {feature_name}")
             self._on_config_selected()
@@ -362,40 +359,36 @@ class EffectsConfigGUI:
         if event_type == "(None)":
             messagebox.showwarning("Error", "No event selected")
             return
-        
+
         effect_name = w['envelope_effect_var'].get()
         if not effect_name or effect_name not in self.moshpro_effects:
             messagebox.showwarning("Error", "No valid effect selected")
             return
-        
+
         config_name = self.current_config_name.get()
         if not config_name:
             messagebox.showwarning("Error", "No config selected")
             return
-        
+
         try:
             envelope = EventEnvelope(
                 event_type=event_type,
                 effect=self.moshpro_effects[effect_name],
-                min_value=w['envelope_min_val'].get(),
-                max_value=w['envelope_max_val'].get(),
+                midi_min=w['envelope_min_val'].get(),
+                midi_max=w['envelope_max_val'].get(),
                 duration_ms=w['envelope_duration'].get(),
             )
-            
+
             tier = "bpm_beat"
             file_content = ConfigFileOperations.read_tier_file(self.config_path, config_name, tier)
             file_content = ConfigFileOperations.add_imports_to_file(file_content, [effect_name])
-            before, items, after = ConfigFileOperations.parse_list_content(file_content, "EVENT_ENVELOPES")
+            _, items, _ = ConfigFileOperations.parse_list_content(file_content, "EVENT_ENVELOPES")
             envelope_code = ConfigCodeGenerator.envelope_to_code(envelope)
-            
-            new_content = f"{before}EVENT_ENVELOPES = [\n"
-            for item in items + [envelope_code]:
-                new_content += f"    {item},\n"
-            new_content += f"]{after}"
-            
+            new_content = ConfigFileOperations.replace_list(file_content, "EVENT_ENVELOPES", items + [envelope_code])
+
             ConfigFileOperations.write_tier_file(self.config_path, config_name, tier, new_content)
             messagebox.showinfo("Success", f"Envelope saved for {event_type} event")
-            
+
             w['envelope_effect_var'].set("")
             w['envelope_min_val'].set(0)
             w['envelope_max_val'].set(127)
@@ -413,33 +406,37 @@ class EffectsConfigGUI:
         if not selection:
             messagebox.showwarning("Error", "No envelope selected")
             return
-        
+
         config_name = self.current_config_name.get()
         if not config_name:
             messagebox.showwarning("Error", "No config selected")
             return
-        
+
         try:
             selected_text = w['envelopes_list'].get(selection[0])
             parts = selected_text.split(" → ")
             if len(parts) < 2:
                 messagebox.showwarning("Error", "Could not parse envelope")
                 return
-            
+
             event_type = parts[0].strip()
             effect_part = parts[1].split("(")[0].strip()
-            
-            tier = "bpm_beat"
-            file_content = ConfigFileOperations.read_tier_file(self.config_path, config_name, tier)
-            before, items, after = ConfigFileOperations.parse_list_content(file_content, "EVENT_ENVELOPES")
-            
-            filtered_items = [item for item in items if f"event_type='{event_type}'" not in item or effect_part not in item]
-            new_content = f"{before}EVENT_ENVELOPES = [\n"
-            for item in filtered_items:
-                new_content += f"    {item},\n"
-            new_content += f"]{after}"
-            
-            ConfigFileOperations.write_tier_file(self.config_path, config_name, tier, new_content)
+
+            removed = False
+            for tier in ("fast", "medium", "slow", "bpm_beat"):
+                if not (self.config_path / config_name / f"{tier}.py").exists():
+                    continue
+                file_content = ConfigFileOperations.read_tier_file(self.config_path, config_name, tier)
+                _, items, _ = ConfigFileOperations.parse_list_content(file_content, "EVENT_ENVELOPES")
+                filtered_items = [item for item in items if not item_matches_envelope(item, event_type, effect_part)]
+                if len(filtered_items) != len(items):
+                    new_content = ConfigFileOperations.replace_list(file_content, "EVENT_ENVELOPES", filtered_items)
+                    ConfigFileOperations.write_tier_file(self.config_path, config_name, tier, new_content)
+                    removed = True
+                    break
+            if not removed:
+                messagebox.showwarning("Error", "Envelope not found in config files")
+                return
             messagebox.showinfo("Success", "Envelope removed")
             self._on_config_selected()
         except Exception as e:
@@ -459,13 +456,13 @@ class EffectsConfigGUI:
         w = self.export_w
         for var in w['export_effects_vars'].values():
             var.set(True)
-    
+
     def _deselect_all_effects(self):
         """Deselect all effects."""
         w = self.export_w
         for var in w['export_effects_vars'].values():
             var.set(False)
-    
+
     def _export_to_moshpro(self):
         """Export configuration to MoshPro preset file."""
         w = self.export_w
@@ -473,21 +470,21 @@ class EffectsConfigGUI:
         if not config_name:
             messagebox.showwarning("Error", "No configuration selected")
             return
-        
+
         selected_effects = [name for name, var in w['export_effects_vars'].items() if var.get()]
         if not selected_effects:
             messagebox.showwarning("Error", "Please select at least one effect to export")
             return
-        
+
         output_filename = w['export_filename_var'].get().strip() or config_name
-        
+
         try:
             export_path = MoshProPresetExporter.export_config(
                 config_name=config_name,
                 effects_list=selected_effects,
                 output_filename=output_filename
             )
-            
+
             w['export_status_label'].config(text=f"✓ Exported to: {export_path.name}", foreground="green")
             messagebox.showinfo(
                 "Export Successful",

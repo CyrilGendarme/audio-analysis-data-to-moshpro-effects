@@ -83,7 +83,7 @@ The frequency value controls how often effects trigger:
 ### Integration with State Machine
 
 ```python
-from src.random_progressive_effects import RandomProgressiveEffectManager, ProgressiveEffect
+from src.config.random_effects import RandomProgressiveEffectManager, ProgressiveEffect
 from visual_effects_configs.progressive import (
     PROGRESSIVE_EFFECTS,
     RANDOM_EFFECTS_TRIGGER_FREQUENCY,
