@@ -32,7 +32,7 @@ async def test_envelope_follows_wall_clock(make_generator, port):
         await asyncio.sleep(0.06)
         assert not manager.active_envelopes  # Done after ~40 ms, independent of frames
         values = port.cc_values(50)
-        assert max(values) >= 80
+        assert max(values) == 100  # The peak is always hit, even with a coarse timer
         assert values[-1] == 0
     finally:
         await manager.stop()

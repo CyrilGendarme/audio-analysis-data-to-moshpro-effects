@@ -1,538 +1,254 @@
-# Audio Analysis Data to MoshPro Effects
+# Audio Analysis → MoshPro Effects
 
-A Python application that connects to the **MoshPro audio analysis API**, consumes real-time audio features via WebSocket, and generates MIDI messages to control visual effects based on configurable triggers.
-
-## Features
-
-- **WebSocket Receiver**: Real-time connection to MoshPro API at `ws://127.0.0.1:8768/ws`
-- **State Machine**: Asynchronous state machine for frame processing and MIDI event generation
-- **MIDI Mapper**: Linear interpolation ("rule of three") with optional randomness for value mapping
-- **Config-Based Triggers**: Define custom events in Python config files
-- **Tonality Mapper**: Maps detected keys to colors and shapes on the **Circle of Fifths**
-- **Multi-Tier Support**: Process fast (up to 480 Hz), medium, slow, and BPM analysis features
-- **Modular Architecture**: Clean separation of concerns with extensible components
-
-## Project Structure
+Drives MoshPro visual effects from live music. The app subscribes to the real-time
+audio analysis API of the `moshpro-spout-obs-glue-script` analysis app, turns the
+features it receives (energy, spectral bands, onsets, beats, key…) into MIDI Control Change messages
+following the mappings you configure, and sends them to MoshPro through a virtual MIDI port.
 
 ```
-audio-analysis-data-to-moshpro-effects/
-├── main.py                        # Entry point (AudioToMIDIApp)
-├── gui_helper.py                  # Launches the MIDI Helper GUI
-├── effects_config_gui_launcher.py # Launches the Effects Config GUI
-├── ensure_loop_midi_setup.bat     # Starts loopMIDI / creates the virtual port (Windows)
-├── src/
-│   ├── app/       # Startup helpers: .env, logging, loopMIDI, 1 ms timer
-│   ├── audio/     # WebSocketReceiver, AudioAnalysisStateMachine, TonalityMapper
-│   ├── config/    # ConfigLoader, preset exporter, random progressive effects
-│   ├── effects/   # Available MoshPro effects, MIDIMapper, envelope state manager
-│   ├── gui/       # Tk GUIs (effects config, MIDI helper, error dialogs)
-│   ├── midi/      # MIDIGenerator (non-blocking CC glides), port discovery
-│   └── types/     # Dataclasses for frames, mappings, envelopes
-├── tests/                         # pytest suite (python -m pytest)
-├── visual_effects_configs/configA # fast / medium / slow / bpm_beat tier files
-└── tonality_configs/              # Key -> colour/shape maps
+ audio ──► analysis app (glue script) ──WebSocket /ws──► this app ──MIDI CC──► loopMIDI ──► MoshPro
+                                         60–480 Hz                  "Audio Analysis To Moshpro"
 ```
 
-## How frames flow
+---
 
-1. The analysis API pushes its full snapshot on `/ws` up to `API_MAX_PUSH_HZ` times a second (60-480 Hz depending on its latency profile).
-2. `WebSocketReceiver` drains the socket continuously and processes only the **newest** snapshot; superseded ones are skipped, so latency never builds up and the API is never held back.
-3. `AudioAnalysisStateMachine` evaluates each tier's mappings only when that tier carries new data (its `timestamp_s` changed): slow/medium values arrive every 25-250 ms even though they are re-pushed with every fast update.
-4. Onset/beat envelopes fire when `fast.onset_count` / `beat_count` increase, and are rendered on wall-clock time (a 100 ms envelope lasts 100 ms at any push rate).
-5. `MIDIGenerator` glides CC values in background tasks (latest value wins) and never re-sends a value the port already holds.
-6. If the API goes away after a successful connection the app reconnects automatically (1 s → 10 s backoff). Before the first connection it asks, after 3 failed attempts, whether to keep retrying.
+## Quick start (Windows)
 
-A summary line (frames processed/skipped, tier evaluations, MIDI messages) is logged every 30 s.
+1. **Install** Python 3.10+ and [loopMIDI](https://www.tobias-erichsen.de/software/loopmidi.html)
+   (default install path), then:
+   ```powershell
+   pip install -r requirements.txt
+   ```
+2. **Start the analysis app** (`moshpro-spout-obs-glue-script`) so its API listens on `127.0.0.1:8768`.
+3. **Run:**
+   ```powershell
+   python main.py
+   ```
+   On start-up the app runs `ensure_loop_midi_setup.bat`, which launches loopMIDI if needed and registers
+   the **`Audio Analysis To Moshpro`** port. It then sets every known effect CC to 0 and starts listening.
+4. **In MoshPro**, select `Audio Analysis To Moshpro` as MIDI input and bind effect parameters to the CCs
+   listed in [Available effects](#available-effects). The **Export** tab of the Effects Config GUI can generate
+   a preset with these bindings already set (see [Tools](#tools)).
 
-## Installation
+On macOS/Linux the loopMIDI step is skipped: create a virtual MIDI port with the same name (IAC Driver,
+ALSA…) or set `MIDI_OUTPUT`.
 
-### Requirements
-- Python 3.10+
-- Windows/macOS/Linux
-- MoshPro API server running on localhost:8768
+---
 
-### Setup
+## Configuration
 
-```bash
-# Install dependencies
-pip install -r requirements.txt
+### Environment variables
 
-# Optional: Use virtual environment
-python -m venv venv
-source venv/bin/activate  # On Windows: venv\Scripts\activate
-pip install -r requirements.txt
-```
+Set them in the shell or in a `.env` file at the project root (see `.env.example`).
 
-## Quick Start
+| Variable | Default | Meaning |
+|---|---|---|
+| `MOSHPRO_API_HOST` / `MOSHPRO_API_PORT` | `127.0.0.1` / `8768` | Analysis API address |
+| `EFFECTS_CONFIG` | `configA` | Folder in `visual_effects_configs/` |
+| `TONALITY_CONFIG` | `config_1` | File in `tonality_configs/` (without `.py`) |
+| `MIDI_OUTPUT` | `Audio Analysis To Moshpro` | MIDI output port (also matches auto-numbered names like `… 4`) |
+| `MIDI_SMOOTHING_STEPS` | `100` | Max steps per CC glide; `0` disables smoothing |
+| `MIDI_SMOOTHING_DELAY` | `0.01` | Seconds between glide steps |
+| `MIDI_SMOOTHING_VALUE_PER_STEP` | `3` | MIDI units moved per glide step (smaller = smoother) |
+| `LOGLEVEL` | `INFO` | `DEBUG` logs every mapping and MIDI message |
 
-### 1. Basic Usage
+### Effects configs: `visual_effects_configs/<name>/`
 
-```bash
-# Run with default configs (configA effects, config_1 tonalities)
-python main.py
+An effects config is a folder with up to four Python files, one per analysis tier:
+`fast.py`, `medium.py`, `slow.py`, `bpm_beat.py`. Each file can define two lists:
 
-# Or set environment variables
-export EFFECTS_CONFIG=configA
-export TONALITY_CONFIG=config_1
-export MOSHPRO_API_HOST=127.0.0.1
-export MOSHPRO_API_PORT=8768
-python main.py
-```
-
-### 2. Configure MIDI Output (Optional)
-
-By default, the app creates a virtual MIDI output. To route to a specific device:
-
-```bash
-export MIDI_OUTPUT="Your Device Name"
-python main.py
-```
-
-### 3. Use Python Programmatically
+- **`MAPPINGS`**: continuous control. An audio value is mapped linearly to a CC value.
+- **`EVENT_ENVELOPES`**: pulses. On each onset or beat, a CC sweeps min → max → min.
 
 ```python
-import asyncio
-from main import AudioToMIDIApp
+# visual_effects_configs/myConfig/slow.py
+from src.effects.available import GRAIN, RGB_SHIFT, WOBBLE
+from src.types import AudioDataMapping, EffectMapping, EventEnvelope
 
-async def main():
-    app = AudioToMIDIApp(
-        effects_config="configA",
-        tonality_config="config_1",
-        api_host="127.0.0.1",
-        api_port=8768,
-    )
-    
-    # Check available MIDI outputs
-    print("MIDI Outputs:", app.list_midi_outputs())
-    
-    # Start listening
-    await app.start()
-
-asyncio.run(main())
-```
-
-## Configuration Guide
-
-### Visual Effects Configs
-
-Visual effects configurations define triggers that map audio features to MIDI events.
-
-**File Structure**: `visual_effects_configs/{config_name}/{tier}.py`
-
-**Tiers**:
-- `fast.py` - fast features (every hop) (onset, percussive peaks, raw energy)
-- `medium.py` - Mid-term features (bass/mid/high energy bands)
-- `slow.py` - Long-term features (overall amplitude, beat, spectral density, key)
-- `bpm_beat.py` - BPM consensus and beat detection
-
-**Example Configuration** (`visual_effects_configs/configA/fast.py`):
-
-```python
-from src.types import EventTrigger
-
-TRIGGERS = [
-    EventTrigger(
-        event_name="onset_trigger",           # Unique trigger name
-        analysis_field="fast.onset_strength",  # Dot notation path to feature
-        midi_code=60,                          # MIDI note (0-127) or CC (128+)
-        min_value=0.3,                         # Min expected feature value
-        max_value=1.0,                         # Max expected feature value
-        threshold=0.3,                         # Fire if value >= threshold (optional)
-        randomness=0.1,                        # 0-1 randomness factor
-        channel=0,                             # MIDI channel (0-15)
+MAPPINGS = [
+    AudioDataMapping(
+        analysis_field="slow.average_energy",      # any feature, dot notation
+        possible_effects=[
+            EffectMapping(
+                min_value=0.0, max_value=1.0,      # audio range…
+                midi_min=20, midi_max=90,          # …mapped to this CC range
+                effect=WOBBLE,                     # one or more effects
+                randomness=0.0,                    # ± jitter, fraction of the MIDI range
+                threshold=None,                    # optional: skip while value < threshold
+            ),
+        ],
     ),
-    # ... more triggers
+]
+
+EVENT_ENVELOPES = [
+    EventEnvelope(event_type="beat", effect=RGB_SHIFT[0], midi_min=0, midi_max=60, duration_ms=150),
 ]
 ```
 
-### Trigger Configuration Reference
+The mapping rules are:
 
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `event_name` | str | Unique identifier for this trigger |
-| `analysis_field` | str | Dot-notation path (e.g., `slow.onset_strength`, `medium.bass_energy`) |
-| `midi_code` | int | MIDI note (0-127) or CC number (typically 128+, or use 0-119 for CC) |
-| `min_value` | float | Minimum value of feature's expected range |
-| `max_value` | float | Maximum value of feature's expected range |
-| `threshold` | float | Optional: trigger only fires if value >= threshold |
-| `randomness` | float | 0-1: adds ±(randomness × range/2) to calculated MIDI value |
-| `channel` | int | MIDI channel 0-15 |
+- **Linear mapping.** `min_value` gives `midi_min` and `max_value` gives `midi_max`. Values outside the
+  range are clamped.
+- **Several effects per field.** One field can drive several effects, and several ranges of the same field
+  can drive different effects.
+- **Envelope events.** `event_type` is `"onset"` or `"beat"`. Envelopes from every tier file are
+  registered, and their timing doesn't depend on the push rate.
+- **Retriggering.** Retriggering an envelope restarts it. When two envelopes drive the same CC, the
+  higher value wins.
+- **String values.** A string feature, such as `slow.detected_key`, maps to a fixed value per string.
 
-### Value Mapping ("Rule of Three")
+Run with `EFFECTS_CONFIG=myConfig python main.py`. The legacy `TRIGGERS = [EventTrigger(...)]` format is
+still accepted when a file has no `MAPPINGS`.
 
-The MIDI mapper uses linear interpolation to convert feature values to MIDI range (0-127):
+**Shipped `configA`.** All of its mappings are in `slow.py`. The example envelopes are commented out.
 
-```
-MIDI_value = (feature_value - min_value) / (max_value - min_value) × 127
-```
+| Effect (CC) | Driven by | MIDI range |
+|---|---|---|
+| hue cycle amount (1) | `slow.overall_amplitude` 0–1 | 64–127 |
+| wobble (5) | `slow.average_energy` 0–1 | 20–89 |
+| posterize (16) | `slow.spectral_density_mid` 0–1 | 0–127 |
+| grain (15) | `slow.spectral_density_high` 0–1 | 0–70, randomness 0.02 |
 
-**Example**: If `bass_energy` ranges 0-1 and you want to map it to CC#2 (0-127):
-```python
-EventTrigger(
-    event_name="bass_control",
-    analysis_field="medium.bass_energy",
-    midi_code=2,
-    min_value=0.0,
-    max_value=1.0,
-)
-# bass_energy=0.5 → CC#2 value=64
-# bass_energy=1.0 → CC#2 value=127
-```
+### Tonality configs: `tonality_configs/<name>.py`
 
-### Randomness
-
-Randomness adds variation to prevent static MIDI output:
-
-```python
-randomness=0.1  # ±5% of MIDI range added randomly
-# If mapped value is 64, result might be 58-70
-```
-
-### Tonality Configurations
-
-Tonality configurations map detected musical keys to visual properties on the **Circle of Fifths**.
-
-**File**: `tonality_configs/{config_name}.py`
+When the detected key changes, the app sends that key's colour as a hue on **CC 26, channel 0**
+(MoshPro *hue cycle (hue)*). The colour is converted to HSV and the hue is scaled from 0–1 to 0–127.
+Keys present in the tonality config override the built-in circle-of-fifths palette in
+`src/audio/tonality_mapper.py`:
 
 ```python
 TONALITIES = {
-    "C": {
-        "name": "C",
-        "color": (255, 0, 0),      # RGB (0-255, 0-255, 0-255)
-        "shape": "circle",         # circle, triangle, square, pentagon, etc.
-        "wheel_position": 0,       # 0-11 on circle of fifths
-    },
-    "G": {
-        "name": "G",
-        "color": (255, 128, 0),
-        "shape": "pentagon",
-        "wheel_position": 1,
-    },
-    # ... etc for all 12 major keys and their relative minors
+    "C":  {"name": "C",  "color": (255, 0, 0),   "shape": "circle",   "wheel_position": 0},
+    "Am": {"name": "Am", "color": (50, 200, 50), "shape": "triangle", "wheel_position": 3},
+    # … major keys and minor keys ("m" suffix)
 }
 ```
 
-**Circle of Fifths Order** (clockwise from C):
-```
-C (0) → G (1) → D (2) → A (3) → E (4) → B (5) → 
-F# (6) → C# (7) → G# (8) → D# (9) → A# (10) → F (11)
-```
+Don't map another feature to CC 26, or it will fight the key hue.
 
-## Audio Features Reference
+---
 
-### Fast Features (every ~6ms hop, pushed at up to `MOSHPRO_API_MAX_PUSH_HZ`)
-Captures immediate onset, kick, beat and energy information:
+## Analysis features
 
-```python
-{
-    "timestamp_s": 12.34,
-    "onset_detected": true,              # True for a single hop only
-    "onset_strength": 0.82,              # 0-1
-    "is_percussive_peak": true,          # True for a single hop only
-    "percussive_peak_strength": 0.41,    # 0-1, held and decaying ~100 ms after a kick
-    "raw_energy": 0.41,                  # 0-1, RMS of the newest hop
-    "beat_detected": false,              # True for a single hop only
-    "beat_phase": 0.37,                  # 0 at a beat -> 1 just before the next
-    "beat_confidence": 0.8,              # 0-1 tracker lock quality
-    "tempo_bpm": 128.0,                  # or null
-    "predicted_next_beat_s": 12.71,      # or null
-    "predicted_next_beat_unix_s": 1762.. # or null
-    "audio_age_s": 0.02,
-    "onset_count": 812,                  # Running totals: compare between frames
-    "kick_count": 301,
-    "beat_count": 266,
-}
-```
+These are the fields you can use as `analysis_field`. The API pushes the whole snapshot on every
+update, up to its `API_MAX_PUSH_HZ` (60 / 120 / 240 / 480 Hz depending on the analysis app's latency profile).
+Each tier refreshes at its own pace, and a tier's mappings run only when its `timestamp_s` changes.
+Values are 0–1 unless stated.
 
-Onset/beat envelopes fire when `onset_count` / `beat_count` increase, since a
-pushed frame usually misses the single-hop `*_detected` flags.
+| Tier | Refresh | Fields |
+|---|---|---|
+| `fast.*` | every hop (~1.5–6 ms) | `onset_strength`, `raw_energy`, `percussive_peak_strength` (jumps on a kick, decays ~100 ms), `is_percussive_peak`, `beat_phase` (0 on a beat → 1 before the next), `beat_confidence`, `tempo_bpm`, `audio_age_s`, `onset_count` / `kick_count` / `beat_count` |
+| `medium.*` | every hop | `bass_energy` (20–250 Hz), `mid_energy` (250–4000 Hz), `high_energy` (4–20 kHz), `bass_energy_delta`, `overall_energy_delta`, `custom_energy` (band chosen in the analysis GUI) |
+| `slow.*` | every `DYNAMICS_INTERVAL_S` (25–250 ms by profile) | `overall_amplitude`, `rms`, `peak`, `average_energy`, `energy_variance`, `energy_trend`, `bass/mid/high_energy`, `spectral_density_low/mid/high`, `detected_key` (e.g. `"F#m"`), `key_confidence`, `estimated_bpm`, `beat_confidence`, `beat_stability` |
+| `bpm_consensus.*` | every `BPM_INTERVAL_S` (0.25–1 s) | `bpm`, `confidence` (put these mappings in `bpm_beat.py`) |
 
-### Medium Features
-Mid-term frequency band energy:
+The single-hop flags `fast.onset_detected` and `fast.beat_detected` are almost never seen in a push.
+Onset and beat envelopes therefore fire when `onset_count` / `beat_count` increase between pushes. The
+`slow.*_detected` flags mean "any event in the last ~2 s"; they are not events.
 
-```python
-{
-    "timestamp_s": 12.34,
-    "bass_energy": 0.6,                  # 0-1, 20-250Hz
-    "mid_energy": 0.3,                   # 0-1, 250-4000Hz
-    "high_energy": 0.1,                  # 0-1, 4000-20000Hz
-    "bass_energy_delta": 0.02,           # Change since last frame
-    "overall_energy_delta": -0.01,
-    "custom_energy": 0.0,                # 0-1, band set in the analysis GUI
-    "custom_band_hz": null,              # [low, high] or null
-}
-```
+---
 
-### Slow Features
-Long-term context (beat, key, RMS, etc.):
+## Available effects
 
-```python
-{
-    "timestamp_s": 12.34,
-    "overall_amplitude": 0.55,
-    "rms": 0.31,
-    "peak": 0.61,
-    "bass_energy": 0.6,
-    "mid_energy": 0.3,
-    "high_energy": 0.1,
-    "spectral_density_low": 0.5,        # Spectral distribution
-    "spectral_density_mid": 0.35,
-    "spectral_density_high": 0.15,
-    "detected_key": "F#m",              # or null
-    "key_confidence": 0.72,
-    "onset_detected": true,
-    "beat_detected": true,
-    "beat_confidence": 0.8,
-    "estimated_bpm": 128.3,             # or null
-    "beat_stability": 0.91,
-    "average_energy": 0.4,
-    "energy_variance": 0.02,
-    "energy_trend": 0.15,
-    "band_bass_envelope": [...],        # Arrays of envelope values
-    "band_mid_envelope": [...],
-    "band_high_envelope": [...],
-}
-```
+These are defined in `src/effects/available.py`, all on MIDI channel 0. In config files, reference
+`NAME` (a list) for `effect=` and `NAME[0]` for envelopes.
 
-### BPM Estimates
-Multiple BPM detection methods with confidence scores:
+| Constant | CC | Constant | CC | Constant | CC |
+|---|---|---|---|---|---|
+| `HUE_CYCLE_AMOUNT` | 1 | `SOLARIZE` | 11 | `TRANSFORM_3D_ROTATION_X/Y/Z` | 19 ⚠️ |
+| `MELT` | 4 | `BLEACH` | 12 | `LUMA_MESH` | 20 |
+| `WOBBLE` | 5 | `GLOW` | 13 | `BULGE` | 21 |
+| `SHAKE` | 6 | `GRAIN` | 15 | `SLICES` | 22 |
+| `HARD_GLITCH` | 8 | `POSTERIZE` | 16 | `JITTER` | 23 |
+| `HUE_CYCLE_HUE` | 26 (key hue) | `HALF_TONE` | 17 | `RGB_SHIFT` | 25 |
+| | | `LINO_CUT` | 18 | | |
+
+⚠️ The three 3D rotations currently share CC 19, so give them distinct CCs before using more than one.
+To add an effect, add a `NAME = [MoshProEffect(effect_name=..., channel=..., midi_code=...)]` constant. It
+then appears in both GUIs and gets reset to 0 at start-up.
+
+---
+
+## How it works
+
+1. **Receive.** `WebSocketReceiver` (`src/audio/`) reads the socket continuously and processes only the
+   newest snapshot; superseded ones are skipped. Latency stays bounded even when processing is slower
+   than the push rate, and the analysis API is never held back.
+2. **Detect events.** `main.AudioToMIDIApp` compares `fast.onset_count` / `beat_count` with the previous
+   frame and triggers the matching envelopes. A counter that goes backwards (analysis restarted) resyncs
+   without firing.
+3. **Map.** `AudioAnalysisStateMachine` (`src/audio/`) evaluates each tier's mappings with `MIDIMapper`
+   (`src/effects/`) when that tier has new data, and sends the key hue on key changes.
+4. **Envelopes.** `MIDIEffectStateManager` (`src/effects/state.py`) renders playing envelopes in a
+   background task at ~250 Hz on wall-clock time. The task sleeps while nothing plays.
+5. **MIDI out.** `MIDIGenerator` (`src/midi/`) glides each CC towards its latest value in a
+   background task, so a new value redirects a glide in progress and nothing blocks the event loop.
+   Values the port already holds are not re-sent. Envelopes bypass glides, since they are already shaped.
+6. **Connection.** If the API stops after a successful connection, the app reconnects on its own with a
+   1 s → 10 s backoff. Before the first connection, it asks after 3 failed attempts whether to keep retrying.
+
+A summary line is logged every 30 s with frames processed and skipped, tier evaluations, and MIDI
+messages sent. On exit, the app settles envelopes, sends All Notes Off and closes the port.
+
+---
+
+## Tools
+
+| Command | What it does |
+|---|---|
+| `python effects_config_gui_launcher.py` | **Effects Config GUI**: pick or create a config, add or remove mappings (Mappings tab) and envelopes (Envelopes tab), and export a MoshPro preset (Export tab). The preset is a `.pmpreset` written to `%APPDATA%\Mosh-Pro\Presets\Special Configs\`, with each effect's MIDI modulator bound to the port. The GUI edits the tier files in place and refuses to write invalid Python. |
+| `python gui_helper.py` | **MIDI Helper GUI**: pick an effect and send a CC or note by hand. Useful for MIDI-learn in MoshPro and for checking the port. |
+| `python example_midi_smoothing.py` | Demo of CC glides with different smoothing settings |
+| `ensure_loop_midi_setup.bat --dry-run` | Checks the loopMIDI setup without starting anything |
+
+### Optional: random progressive effects
+
+`src/config/random_effects.py` can fade bleach, solarize and half tone in and out over 8, 16 or 32 beats,
+starting at random bar boundaries (`visual_effects_configs/progressive.py` sets the probability per bar).
+It is **not enabled** by `main.py`. To use it, pass a manager to the state machine:
 
 ```python
-{
-    "bpm_consensus": {
-        "bpm": 128.1,                   # or null
-        "confidence": 0.9,              # 0-1
-    },
-    "bpm_estimates": {
-        "kick_band_autocorr": {
-            "method": "kick_band_autocorr",
-            "bpm": 128.1,
-            "confidence": 0.87,
-            "available": true,
-            "error": null,
-            "extra": {"band_low_hz": 40.0, "band_high_hz": 120.0}
-        },
-        // ... other methods
-    }
-}
+from src.config import RandomProgressiveEffectManager
+from visual_effects_configs.progressive import BEATS_PER_BAR, PROGRESSIVE_EFFECTS, RANDOM_EFFECTS_TRIGGER_FREQUENCY
+
+manager = RandomProgressiveEffectManager(PROGRESSIVE_EFFECTS, RANDOM_EFFECTS_TRIGGER_FREQUENCY, BEATS_PER_BAR)
+# AudioAnalysisStateMachine(..., random_effect_manager=manager)
 ```
 
-## Creating Custom Configurations
+---
 
-### Example 1: Create a New Effects Config
+## Project layout
 
-Create `visual_effects_configs/myConfig/fast.py`:
-
-```python
-from src.types import EventTrigger
-
-TRIGGERS = [
-    # Trigger on strong onsets with velocity mapped to energy
-    EventTrigger(
-        event_name="energy_note",
-        analysis_field="fast.raw_energy",
-        midi_code=48,  # MIDI note C3
-        min_value=0.2,
-        max_value=0.8,
-        threshold=0.3,  # Only trigger if energy > 0.3
-        randomness=0.15,
-        channel=1,
-    ),
-]
 ```
-
-Then run:
-```bash
-export EFFECTS_CONFIG=myConfig
-python main.py
-```
-
-### Example 2: Create Harmonic Color Scheme
-
-Create `tonality_configs/harmonic.py`:
-
-```python
-TONALITIES = {
-    # Use perceptual color relationships
-    "C": {"name": "C", "color": (255, 0, 0), "shape": "circle", "wheel_position": 0},
-    "F": {"name": "F", "color": (200, 50, 0), "shape": "triangle", "wheel_position": 11},
-    "G": {"name": "G", "color": (255, 100, 0), "shape": "pentagon", "wheel_position": 1},
-    # ... etc
-}
-```
-
-## Programmatic Usage
-
-### Direct Framework Integration
-
-```python
-from src import (
-    WebSocketReceiver,
-    AudioAnalysisStateMachine,
-    MIDIGenerator,
-    ConfigLoader,
-)
-
-# Load configuration
-triggers = ConfigLoader.load_visual_effects_config("configA")
-
-# Create MIDI generator
-midi = MIDIGenerator()
-midi.connect()
-
-# Create state machine
-sm = AudioAnalysisStateMachine(midi, triggers)
-
-# Create receiver with callback
-async def on_frame(frame):
-    await sm.process_frame(frame)
-
-receiver = WebSocketReceiver(
-    on_frame_callback=on_frame,
-)
-
-# Listen
-await receiver.connect_and_listen()
-```
-
-### Frame Processing
-
-```python
-from src import MIDIMapper, EventTrigger
-
-# Manually trigger MIDI for testing
-trigger = EventTrigger(
-    event_name="test",
-    analysis_field="fast.raw_energy",
-    midi_code=60,
-    min_value=0.0,
-    max_value=1.0,
-)
-
-# With a frame object
-midi_value = MIDIMapper.map_to_midi_value(frame, trigger)
-print(f"MIDI value: {midi_value}")  # 0-127
-```
-
-### Tonality Interpolation
-
-```python
-from src import TonalityMapper
-
-# Get color and shape for a key
-tonality = TonalityMapper.get_tonality("F#m")
-print(f"Color: {tonality.color}, Shape: {tonality.shape}")
-
-# Interpolate between two keys (for smooth transitions)
-interpolated = TonalityMapper.interpolate_tonality("C", "G", factor=0.5)
-print(f"Interpolated color: {interpolated.color}")
+main.py                         entry point (AudioToMIDIApp)
+src/app/                        start-up: .env, logging, loopMIDI, 1 ms Windows timer
+src/audio/                      WebSocketReceiver, AudioAnalysisStateMachine, TonalityMapper
+src/effects/                    available effects, MIDIMapper, envelope state manager
+src/midi/                       MIDIGenerator (glides, dedupe), port lookup
+src/config/                     ConfigLoader, MoshPro preset exporter, random progressive effects
+src/gui/                        Tk GUIs and their config-file editing helpers
+src/types/                      dataclasses: frames, mappings, envelopes, MIDI events
+visual_effects_configs/         effects configs (configA) + progressive.py
+tonality_configs/               key → colour palettes
+tests/                          pytest suite
 ```
 
 ## Troubleshooting
 
-### WebSocket Connection Issues
+- **`Failed to connect to ws://127.0.0.1:8768/ws`**: the analysis app isn't running, or it uses another
+  host/port. Check `http://127.0.0.1:8768/health` in a browser.
+- **MoshPro doesn't react**: check that MoshPro's MIDI input is `Audio Analysis To Moshpro`, then send a CC
+  with `python gui_helper.py`. Run with `LOGLEVEL=DEBUG` to see every CC sent.
+- **Effects jitter**: lower `randomness`, or raise `MIDI_SMOOTHING_STEPS` / lower `MIDI_SMOOTHING_VALUE_PER_STEP`.
+- **Effects feel late**: set `MIDI_SMOOTHING_STEPS=0` for instant jumps, and use `fast.*` features for
+  anything rhythmic.
+- **A config fails to load**: check the log for the tier file named in the error. The other tiers still load.
 
-```
-Error: Failed to connect to ws://127.0.0.1:8768/ws
-```
+## Development
 
-**Solution**: Ensure MoshPro API server is running and listening on the correct host/port:
-```bash
-# Check if server is accessible
-python -c "import socket; s = socket.socket(); s.connect(('127.0.0.1', 8768)); print('OK')"
-```
-
-### MIDI Output Not Found
-
-```
-Warning: No MIDI outputs available, creating virtual port
-```
-
-**On Windows**: Ensure a MIDI loopback device is installed (e.g., LoopMIDI).
-
-**On macOS**: Ensure Audio MIDI Setup is configured.
-
-**On Linux**: Install `jackd` or use ALSA MIDI.
-
-### Configuration Errors
-
-If config loading fails:
-1. Check Python syntax: `python -m py_compile visual_effects_configs/configA/fast.py`
-2. Verify TRIGGERS list exists and contains EventTrigger objects
-3. Check field names against `src/types/definitions.py`
-
-## Advanced Features
-
-### Panic (All Notes Off)
-
-```python
-midi_generator.panic([0, 1, 2])  # All Notes Off (CC 123) on channels 0, 1, 2
-```
-
-### Custom State Machine Callbacks
-
-```python
-def on_events(events):
-    print(f"Generated {len(events)} MIDI events")
-
-sm = AudioAnalysisStateMachine(
-    midi, 
-    triggers,
-    on_event_callback=on_events
-)
-```
-
-### Direct API Polling (No WebSocket)
-
-```python
-frame = await receiver.get_current_frame()  # One-shot pull
-```
-
-## Performance Notes
-
-- **Frame Rate**: the API pushes up to `API_MAX_PUSH_HZ` (60-480 Hz); stale frames are skipped, not queued
-- **Processing**: Frame processing is asynchronous and doesn't block WebSocket receiver
-- **MIDI Output**: unchanged CC values are not re-sent; glides run in the background
-- **Memory**: Minimal footprint (<10MB), no audio data stored
-
-## Logging
-
-Control logging level:
-
-```python
-import logging
-logging.basicConfig(level=logging.DEBUG)  # DEBUG, INFO, WARNING, ERROR
-```
-
-Or via environment (also read from `.env`):
-```bash
-export LOGLEVEL=DEBUG
-python main.py
-```
-
-## Tests
-
-```bash
+```powershell
 python -m pytest
 ```
 
-## Contributing
-
-To add new features:
-
-1. **New Trigger Type**: Add field to `EventTrigger` in `src/types/definitions.py`
-2. **New Analysis Tier**: Add tier config files to `visual_effects_configs/{config}/`
-3. **New Color Scheme**: Create new file in `tonality_configs/`
-4. **Custom Behavior**: Extend `AudioAnalysisStateMachine`
-
-## License
-
-MIT
-
-## References
-
-- **MoshPro API**: http://localhost:8768/features (JSON snapshot)
-- **MIDI Specification**: https://www.midi.org/
-- **Circle of Fifths**: https://en.wikipedia.org/wiki/Circle_of_fifths
-- **websockets**: https://github.com/python-websockets/websockets
-- **mido**: https://github.com/mido/mido
+The tests cover the MIDI glides, envelope timing, tier processing, the WebSocket receiver against a local
+server, and the GUI's config-file editing.

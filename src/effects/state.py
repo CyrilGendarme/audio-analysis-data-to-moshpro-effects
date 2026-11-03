@@ -45,6 +45,7 @@ class EventEnvelopePlayback:
     """One playing envelope: a triangle midi_min -> midi_max -> midi_min over duration_ms."""
     envelope: EventEnvelope
     started_at: float = field(default_factory=time.monotonic)
+    peak_sent: bool = False
 
     def elapsed_ms(self, now: Optional[float] = None) -> float:
         return ((time.monotonic() if now is None else now) - self.started_at) * 1000.0
@@ -135,8 +136,16 @@ class MIDIEffectStateManager:
         for key, playback in list(self._playing.items()):
             effect = playback.envelope.effect
             cc = (effect.channel, effect.midi_code)
-            values[cc] = max(values.get(cc, 0), playback.get_current_value(now))
-            if playback.is_complete(now):
+            elapsed = playback.elapsed_ms(now)
+            if not playback.peak_sent and elapsed >= playback.envelope.duration_ms / 2.0:
+                # Coarse timers (e.g. Windows' 15.6 ms default) can step over the
+                # peak of a short envelope: always hit it once, then release
+                playback.peak_sent = True
+                value = playback.envelope.midi_max
+            else:
+                value = playback.value_at(elapsed)
+            values[cc] = max(values.get(cc, 0), value)
+            if playback.peak_sent and playback.is_complete(now):
                 del self._playing[key]
         for (channel, control), value in values.items():
             # Envelopes are already shaped: bypass CC glides
