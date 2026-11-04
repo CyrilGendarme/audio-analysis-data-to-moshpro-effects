@@ -120,7 +120,8 @@ class MIDIEffectStateManager:
         now = time.monotonic()
         for envelope in envelopes:
             self._playing[id(envelope)] = EventEnvelopePlayback(envelope=envelope, started_at=now)
-        logger.debug(f"Event '{event_type}' started {len(envelopes)} envelope(s)")
+        if logger.isEnabledFor(logging.DEBUG):
+            logger.debug(f"Event '{event_type}' started {len(envelopes)} envelope(s)")
         # Render the attack right away rather than on the next tick
         self._render_envelopes(now)
         if self._wake is not None:

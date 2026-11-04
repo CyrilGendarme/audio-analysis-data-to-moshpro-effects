@@ -3,7 +3,7 @@
     "configurations": [
         {
             "name": "Python: Normal Run",
-            "type": "python",
+            "type": "debugpy",
             "request": "launch",
             "program": "${workspaceFolder}/main.py",
             "console": "integratedTerminal",
@@ -14,8 +14,21 @@
             }
         },
         {
+            "name": "Python: Run (log every MIDI message)",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/main.py",
+            "console": "integratedTerminal",
+            "justMyCode": true,
+            "cwd": "${workspaceFolder}",
+            "env": {
+                "PYTHONUNBUFFERED": "1",
+                "LOGLEVEL": "DEBUG"
+            }
+        },
+        {
             "name": "Python: Debug",
-            "type": "python",
+            "type": "debugpy",
             "request": "launch",
             "program": "${workspaceFolder}/main.py",
             "console": "integratedTerminal",
@@ -29,7 +42,7 @@
         },
         {
             "name": "GUI: Effects Config",
-            "type": "python",
+            "type": "debugpy",
             "request": "launch",
             "program": "${workspaceFolder}/effects_config_gui_launcher.py",
             "console": "integratedTerminal",
@@ -37,12 +50,11 @@
             "cwd": "${workspaceFolder}",
             "env": {
                 "PYTHONUNBUFFERED": "1"
-            },
-            "preLaunchTask": "python.linting"
+            }
         },
         {
             "name": "GUI: Effects Config (Debug)",
-            "type": "python",
+            "type": "debugpy",
             "request": "launch",
             "program": "${workspaceFolder}/effects_config_gui_launcher.py",
             "console": "integratedTerminal",
@@ -56,9 +68,9 @@
         },
         {
             "name": "GUI: MIDI Helper",
-            "type": "python",
+            "type": "debugpy",
             "request": "launch",
-            "module": "src.gui.midi_helper",
+            "program": "${workspaceFolder}/gui_helper.py",
             "console": "integratedTerminal",
             "justMyCode": true,
             "cwd": "${workspaceFolder}",
@@ -68,9 +80,9 @@
         },
         {
             "name": "GUI: MIDI Helper (Debug)",
-            "type": "python",
+            "type": "debugpy",
             "request": "launch",
-            "module": "src.gui.midi_helper",
+            "program": "${workspaceFolder}/gui_helper.py",
             "console": "integratedTerminal",
             "justMyCode": false,
             "cwd": "${workspaceFolder}",

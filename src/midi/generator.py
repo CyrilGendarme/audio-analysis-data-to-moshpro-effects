@@ -1,20 +1,32 @@
 """MIDI message generation and output.
 
-Control Change smoothing ("glides") runs as asyncio tasks, one per (channel, CC):
-a new value only moves that CC's target, and the running glide steps towards the
-latest target. Nothing ever sleeps on the event loop, so a large CC jump no longer
-stalls the WebSocket receiver, and a newer value always overrides an older,
-still-ramping one (latest wins, no backlog).
+Control Change smoothing ("glides")
+-----------------------------------
+A new CC value doesn't jump: the CC moves linearly from where it is to the new
+value. The first step is written immediately, so the effect starts moving right
+away. A glide lasts the shortest of:
 
-Called outside a running event loop (plain scripts), smoothing falls back to the
-original blocking behaviour.
+- ``glide_ms_per_unit`` x the distance (small changes arrive quickly),
+- ``glide_ms`` (the cap: even a full-range jump arrives within it),
+- the time since that CC's previous update (adaptive): smoothing never makes a
+  value lag behind the next one, so fast features (updated every few ms) track
+  almost instantly while slow ones (every 25-250 ms) fade between updates.
+
+The old step-based glide moved 3 units per 10 ms: 200 ms for a jump of 60 and
+420 ms for a full-range jump. With the defaults (2 ms/unit, 80 ms cap) those
+take 80 ms, and no change is slower than before.
+
+All glides are rendered by one asyncio task at ``tick_s`` (2 ms), which sleeps
+while nothing is moving. A newer value always takes over from the current
+position (latest wins, no backlog), and values the port already holds are never
+re-sent. Outside a running event loop (plain scripts) glides block the caller.
 """
 
 import asyncio
 import logging
-import math
 import re
 import time
+from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
 
 import mido
@@ -27,10 +39,29 @@ logger = logging.getLogger(__name__)
 CCKey = Tuple[int, int]  # (channel, control)
 
 ALL_NOTES_OFF_CC = 123
+DEFAULT_GLIDE_MS = 80.0
+DEFAULT_GLIDE_MS_PER_UNIT = 2.0
 
 
-def _clamp_midi(value: int) -> int:
-    return max(0, min(127, int(value)))
+def _clamp_midi(value: float) -> int:
+    return max(0, min(127, int(round(value))))
+
+
+@dataclass
+class _Glide:
+    start: float
+    target: int
+    started_at: float
+    duration_s: float
+
+    def value_at(self, now: float) -> Tuple[float, bool]:
+        """(position, finished) at ``now``."""
+        if self.duration_s <= 0:
+            return float(self.target), True
+        progress = (now - self.started_at) / self.duration_s
+        if progress >= 1.0:
+            return float(self.target), True
+        return self.start + (self.target - self.start) * progress, False
 
 
 class MIDIGenerator:
@@ -39,32 +70,36 @@ class MIDIGenerator:
     def __init__(
         self,
         output_port: Optional[str] = None,
-        smoothing_steps: int = 100,
-        smoothing_delay: float = 0.01,
-        smoothing_value_per_step: int = 3,
+        glide_ms: float = DEFAULT_GLIDE_MS,
+        glide_ms_per_unit: float = DEFAULT_GLIDE_MS_PER_UNIT,
+        adaptive_glide: bool = True,
+        tick_s: float = 0.002,
     ):
         """
         Initialize MIDI generator.
 
         Args:
             output_port: MIDI output port name. If None, uses virtual output.
-            smoothing_steps: Maximum number of interpolation steps per glide (0 = smoothing disabled).
-            smoothing_delay: Delay in seconds between interpolation steps.
-            smoothing_value_per_step: MIDI units moved per step (smaller = smoother, slower).
-                Steps for a jump = min(smoothing_steps, ceil(delta / smoothing_value_per_step)).
+            glide_ms: Longest time a CC takes to reach a new value (0 = jump instantly).
+            glide_ms_per_unit: Glide time per MIDI unit of distance.
+            adaptive_glide: Shorten a glide to the time since that CC's previous
+                update, so smoothing never makes a value lag behind the next one.
+            tick_s: Glide render period.
         """
         self.output_port = output_port
         self.port = None
         self.virtual_port_name = output_port or "Audio Analysis To Moshpro"
         self.is_connected = False
-        self.smoothing_steps = max(0, smoothing_steps)
-        self.smoothing_delay = max(0.0, smoothing_delay)
-        self.smoothing_value_per_step = max(1, smoothing_value_per_step)
+        self.glide_s = max(0.0, glide_ms) / 1000.0
+        self.glide_ms_per_unit = max(0.0, glide_ms_per_unit)
+        self.adaptive_glide = adaptive_glide
+        self.tick_s = max(0.0005, tick_s)
         # Last CC value actually written to the port: (channel, control) -> value
         self.previous_cc_values: Dict[CCKey, int] = {}
-        # Glide targets and their running tasks
-        self._targets: Dict[CCKey, int] = {}
-        self._glides: Dict[CCKey, asyncio.Task] = {}
+        self._glides: Dict[CCKey, _Glide] = {}
+        self._last_update_at: Dict[CCKey, float] = {}
+        self._wake: Optional[asyncio.Event] = None
+        self._render_task: Optional[asyncio.Task] = None
         self.messages_sent = 0
 
     # ------------------------------------------------------------------ connection
@@ -94,7 +129,7 @@ class MIDIGenerator:
             if port_to_open:
                 try:
                     self.port = mido.open_output(port_to_open, autoraise=True)
-                    logger.info(f"✅ Connected to MIDI port: {port_to_open}")
+                    logger.info(f"Connected to MIDI port: {port_to_open}")
                 except (OSError, ValueError) as e:
                     logger.warning(f"Failed to open port '{port_to_open}': {e}, trying fallback...")
                     port_to_open = None
@@ -103,17 +138,16 @@ class MIDIGenerator:
                 try:
                     logger.info(f"Attempting to create new virtual port: {self.virtual_port_name}")
                     self.port = mido.open_output(self.virtual_port_name, autoraise=True)
-                    logger.info(f"✅ Created new virtual MIDI port: {self.virtual_port_name}")
+                    logger.info(f"Created new virtual MIDI port: {self.virtual_port_name}")
                 except (OSError, ValueError):
                     if outputs:
                         self.port = mido.open_output(outputs[0])
-                        logger.warning(f"⚠️  Fallback: Connected to first available output: {outputs[0]}")
+                        logger.warning(f"Fallback: connected to first available output: {outputs[0]}")
                     else:
-                        logger.warning("⚠️  No MIDI outputs available, creating unnamed virtual port")
+                        logger.warning("No MIDI outputs available, creating unnamed virtual port")
                         self.port = mido.open_output(autoraise=False)
 
             self.is_connected = True
-            logger.info(f"MIDI connection established: {self.port}")
             return True
 
         except Exception as e:
@@ -122,8 +156,9 @@ class MIDIGenerator:
             return False
 
     def disconnect(self):
-        """Close MIDI connection (cancels running glides)."""
-        self._cancel_glides()
+        """Close MIDI connection (stops glides)."""
+        self._stop_render_task()
+        self._glides.clear()
         if self.port:
             try:
                 self.port.close()
@@ -134,12 +169,20 @@ class MIDIGenerator:
                 self.port = None
         self.is_connected = False
         self.previous_cc_values.clear()
+        self._last_update_at.clear()
 
-    def _ready(self, what: str) -> bool:
-        if not self.is_connected or not self.port:
-            logger.debug(f"MIDI not connected, cannot send {what}")
-            return False
-        return True
+    async def aclose(self):
+        """disconnect(), then wait for the glide task to finish cancelling."""
+        task = self._render_task
+        self.disconnect()
+        if task is not None:
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+
+    def _ready(self) -> bool:
+        return self.is_connected and self.port is not None
 
     def _send(self, msg: mido.Message):
         self.port.send(msg)
@@ -149,33 +192,27 @@ class MIDIGenerator:
 
     def send_note_on(self, note: int, velocity: int = 64, channel: int = 0):
         """Send MIDI Note On message."""
-        if not self._ready("Note On"):
-            return
-        try:
-            self._send(mido.Message("note_on", note=note, velocity=velocity, channel=channel))
-            logger.debug(f"MIDI Note On | ch {channel} | note {note} | vel {velocity}")
-        except Exception as e:
-            logger.error(f"Error sending Note On: {e}")
+        if self._ready():
+            try:
+                self._send(mido.Message("note_on", note=note, velocity=velocity, channel=channel))
+            except Exception as e:
+                logger.error(f"Error sending Note On: {e}")
 
     def send_note_off(self, note: int, channel: int = 0):
         """Send MIDI Note Off message."""
-        if not self._ready("Note Off"):
-            return
-        try:
-            self._send(mido.Message("note_off", note=note, channel=channel))
-            logger.debug(f"MIDI Note Off | ch {channel} | note {note}")
-        except Exception as e:
-            logger.error(f"Error sending Note Off: {e}")
+        if self._ready():
+            try:
+                self._send(mido.Message("note_off", note=note, channel=channel))
+            except Exception as e:
+                logger.error(f"Error sending Note Off: {e}")
 
     def send_program_change(self, program: int, channel: int = 0):
         """Send MIDI Program Change message."""
-        if not self._ready("Program Change"):
-            return
-        try:
-            self._send(mido.Message("program_change", program=program, channel=channel))
-            logger.debug(f"MIDI Program Change | ch {channel} | program {program}")
-        except Exception as e:
-            logger.error(f"Error sending Program Change: {e}")
+        if self._ready():
+            try:
+                self._send(mido.Message("program_change", program=program, channel=channel))
+            except Exception as e:
+                logger.error(f"Error sending Program Change: {e}")
 
     # ------------------------------------------------------------------ control change
 
@@ -188,52 +225,53 @@ class MIDIGenerator:
         force: bool = False,
     ):
         """
-        Send a MIDI Control Change, gliding from the previous value when smoothing is on.
+        Send a MIDI Control Change, gliding from the current value when smoothing is on.
 
         Args:
             control: CC number (0-119)
             value: CC value (0-127, clamped)
             channel: MIDI channel (0-15)
-            smooth: Glide from the previous value (ignored when smoothing is disabled).
-            force: Send immediately even if the value equals the last one sent
-                   (cancels any running glide on this CC).
+            smooth: Glide to the value (ignored when glide_ms is 0).
+            force: Send immediately even if the port already holds this value.
         """
-        if not self._ready("CC"):
+        if not self._ready():
             return
         value = _clamp_midi(value)
         key = (channel, control)
-
         try:
-            if force:
-                self._cancel_glide(key)
-                self._write_cc(key, value, force=True)
+            now = time.perf_counter()
+            previous_update = self._last_update_at.get(key)
+            self._last_update_at[key] = now
+
+            current = self.previous_cc_values.get(key)
+            if force or not smooth or self.glide_s <= 0 or current is None:
+                self._glides.pop(key, None)
+                self._write_cc(key, value, force=force)
                 return
 
-            previous = self.previous_cc_values.get(key)
-            if not smooth or self.smoothing_steps <= 0 or previous is None:
-                self._cancel_glide(key)
-                self._write_cc(key, value)
+            glide = self._glides.get(key)
+            if glide is None and current == value:
                 return
+            if glide is not None and glide.target == value:
+                return  # Already heading there
+
+            # Start from the current (fractional) position for a continuous motion
+            start = glide.value_at(now)[0] if glide is not None else float(current)
+            duration = min(self.glide_s, abs(value - start) * self.glide_ms_per_unit / 1000.0)
+            if self.adaptive_glide and previous_update is not None:
+                duration = min(duration, now - previous_update)
+            glide = _Glide(start=start, target=value, started_at=now, duration_s=duration)
 
             try:
                 loop = asyncio.get_running_loop()
             except RuntimeError:
-                loop = None
-
-            if loop is None:
-                self._blocking_glide(key, previous, value)
+                self._blocking_glide(key, glide)
                 return
 
-            self._targets[key] = value
-            glide = self._glides.get(key)
-            if glide is not None and not glide.done():
-                return  # The running glide picks up the new target
-
-            if abs(value - previous) <= self.smoothing_value_per_step:
-                self._write_cc(key, value)  # A single step anyway
-                return
-
-            self._glides[key] = loop.create_task(self._glide(key))
+            self._glides[key] = glide
+            # First step right away: the effect starts moving with no extra tick of delay
+            self._render_glide(key, glide, now + self.tick_s)
+            self._ensure_render_task(loop)
         except Exception as e:
             logger.error(f"Error sending CC: {e}")
 
@@ -244,59 +282,56 @@ class MIDIGenerator:
         channel, control = key
         self._send(mido.Message("control_change", control=control, value=value, channel=channel))
         self.previous_cc_values[key] = value
-        logger.debug(f"MIDI CC | ch {channel} | cc {control} | value {value}")
+        if logger.isEnabledFor(logging.DEBUG):
+            logger.debug("MIDI CC | ch %d | cc %d | value %d", channel, control, value)
 
-    def _step_size(self, remaining: int) -> int:
-        return max(self.smoothing_value_per_step, math.ceil(remaining / max(1, self.smoothing_steps)))
+    def _render_glide(self, key: CCKey, glide: _Glide, now: float) -> bool:
+        """Write the glide's value at ``now``; True when it has arrived."""
+        position, finished = glide.value_at(now)
+        self._write_cc(key, _clamp_midi(position))
+        if finished and self._glides.get(key) is glide:
+            del self._glides[key]
+        return finished
 
-    async def _glide(self, key: CCKey):
-        """Step the CC towards its (possibly moving) target until it gets there."""
-        task = asyncio.current_task()
+    def _ensure_render_task(self, loop: asyncio.AbstractEventLoop):
+        if self._render_task is None or self._render_task.done() or self._wake is None:
+            self._wake = asyncio.Event()
+            self._render_task = loop.create_task(self._render_loop(self._wake), name="cc-glides")
+        self._wake.set()
+
+    async def _render_loop(self, wake: asyncio.Event):
         try:
-            while self.is_connected and self.port:
-                current = self.previous_cc_values.get(key, 0)
-                remaining = self._targets[key] - current
-                if remaining == 0:
-                    break
-                step = min(self._step_size(abs(remaining)), abs(remaining))
-                self._write_cc(key, current + (step if remaining > 0 else -step))
-                if self.previous_cc_values[key] != self._targets[key]:
-                    await asyncio.sleep(self.smoothing_delay)
+            while True:
+                if not self._glides:
+                    wake.clear()
+                    await wake.wait()
+                    continue
+                await asyncio.sleep(self.tick_s)
+                if not self._ready():
+                    self._glides.clear()
+                    continue
+                now = time.perf_counter()
+                for key, glide in list(self._glides.items()):
+                    self._render_glide(key, glide, now)
         except asyncio.CancelledError:
             pass
-        except Exception as e:
-            logger.error(f"Error during CC glide {key}: {e}")
-        finally:
-            if self._glides.get(key) is task:
-                del self._glides[key]
 
-    def _blocking_glide(self, key: CCKey, previous: int, value: int):
+    def _stop_render_task(self):
+        if self._render_task is not None:
+            self._render_task.cancel()
+            self._render_task = None
+
+    def _blocking_glide(self, key: CCKey, glide: _Glide):
         """Synchronous glide for use outside an event loop (blocks the caller)."""
-        delta = abs(value - previous)
-        if delta <= 1:
-            self._write_cc(key, value)
-            return
-        steps = min(self.smoothing_steps, math.ceil(delta / self.smoothing_value_per_step))
-        for step in range(1, steps + 1):
-            self._write_cc(key, _clamp_midi(previous + (value - previous) * step / steps))
-            if step < steps and self.smoothing_delay > 0:
-                time.sleep(self.smoothing_delay)
-        self._write_cc(key, value)
-
-    def _cancel_glide(self, key: CCKey):
-        glide = self._glides.pop(key, None)
-        if glide is not None:
-            glide.cancel()
-        self._targets.pop(key, None)
-
-    def _cancel_glides(self):
-        for key in list(self._glides):
-            self._cancel_glide(key)
+        while True:
+            if self._render_glide(key, glide, time.perf_counter()):
+                return
+            time.sleep(self.tick_s)
 
     @property
     def active_glides(self) -> int:
         """Number of CCs currently gliding."""
-        return sum(1 for task in self._glides.values() if not task.done())
+        return len(self._glides)
 
     # ------------------------------------------------------------------ events
 
@@ -314,9 +349,9 @@ class MIDIGenerator:
 
     def panic(self, channels: Optional[List[int]] = None):
         """Send All Notes Off (CC 123) on the given channels (default: all 16)."""
-        if not self.is_connected or not self.port:
+        if not self._ready():
             return
-        self._cancel_glides()
+        self._glides.clear()
         if channels is None:
             channels = list(range(16))
         try:
@@ -330,18 +365,21 @@ class MIDIGenerator:
         """Get list of available MIDI outputs."""
         return mido.get_output_names()
 
-    def set_smoothing(self, smoothing_steps: int = 100, smoothing_delay: float = 0.01, smoothing_value_per_step: int = 3):
-        """Configure smooth CC transitions (see __init__)."""
-        self.smoothing_steps = max(0, smoothing_steps)
-        self.smoothing_delay = max(0.0, smoothing_delay)
-        self.smoothing_value_per_step = max(1, smoothing_value_per_step)
-        logger.info(
-            f"MIDI smoothing configured: max {self.smoothing_steps} steps, "
-            f"{self.smoothing_delay}s delay, {self.smoothing_value_per_step} MIDI units per step"
-        )
+    def set_glide(
+        self,
+        glide_ms: float = DEFAULT_GLIDE_MS,
+        ms_per_unit: Optional[float] = None,
+        adaptive: Optional[bool] = None,
+    ):
+        """Change the glide cap (0 = no smoothing), speed and adaptive mode."""
+        self.glide_s = max(0.0, glide_ms) / 1000.0
+        if ms_per_unit is not None:
+            self.glide_ms_per_unit = max(0.0, ms_per_unit)
+        if adaptive is not None:
+            self.adaptive_glide = adaptive
 
     def reset_cc_values(self):
         """Forget the tracked CC values (the next value per CC is sent without a glide)."""
-        self._cancel_glides()
+        self._glides.clear()
         self.previous_cc_values.clear()
-        logger.info("Previous CC values cleared")
+        self._last_update_at.clear()

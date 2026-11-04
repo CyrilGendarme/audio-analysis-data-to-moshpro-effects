@@ -64,7 +64,7 @@ class ConnectionErrorDialog:
 
     @staticmethod
     def show_error(
-        parent: tk.Widget,
+        parent: tk.Misc,
         error: Exception,
         api_host: str = "127.0.0.1",
         api_port: int = 8768,

@@ -5,7 +5,14 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from src.app import enable_high_resolution_timer  # noqa: E402
 from src.midi import MIDIGenerator  # noqa: E402
+
+
+@pytest.fixture(scope="session", autouse=True)
+def high_resolution_timer():
+    """Same 1 ms Windows timer as main.py, so timing tests see real-world tick rates."""
+    enable_high_resolution_timer()
 
 
 class FakePort:

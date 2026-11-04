@@ -69,21 +69,32 @@ def ensure_loop_midi_setup():
         logger.warning(f"loopMIDI setup batch file not found: {batch_file}")
         return
 
+    # Output goes to a temp file, not a pipe: when the script starts loopMIDI, the
+    # loopMIDI process inherits the script's stdout and keeps it open for its whole
+    # life, so reading a pipe would wait forever (even past a timeout).
+    import tempfile
+
     try:
         logger.info("Running loopMIDI setup...")
-        result = subprocess.run(
-            [str(batch_file)], shell=True, capture_output=True, text=True, timeout=15
-        )
-        if result.returncode == 0:
-            logger.info("loopMIDI setup completed successfully")
-            if result.stdout:
-                logger.debug(f"Setup output: {result.stdout}")
+        with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as out:
+            proc = subprocess.Popen(
+                ["cmd", "/c", str(batch_file)],
+                stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+            )
+            try:
+                returncode = proc.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                logger.warning("loopMIDI setup timed out, continuing")
+                return
+            out.seek(0)
+            output = out.read().strip()
+        if returncode == 0:
+            logger.info("loopMIDI setup completed")
+            for line in output.splitlines():
+                logger.debug(f"  {line}")
         else:
-            logger.warning(f"loopMIDI setup returned code {result.returncode}")
-            if result.stderr:
-                logger.warning(f"Setup errors: {result.stderr}")
-    except subprocess.TimeoutExpired:
-        logger.warning("loopMIDI setup timed out")
+            logger.warning(f"loopMIDI setup returned code {returncode}: {output}")
     except Exception as e:
         logger.error(f"Failed to run loopMIDI setup: {e}")
 
@@ -105,8 +116,8 @@ def get_app_config() -> dict:
         "api_host": os.getenv("MOSHPRO_API_HOST", "127.0.0.1"),
         "api_port": int(os.getenv("MOSHPRO_API_PORT", "8768")),
         "midi_output": os.getenv("MIDI_OUTPUT", "Audio Analysis To Moshpro") or None,
-        "midi_smoothing_steps": int(os.getenv("MIDI_SMOOTHING_STEPS", "100")),
-        "midi_smoothing_delay": float(os.getenv("MIDI_SMOOTHING_DELAY", "0.01")),
-        "midi_smoothing_value_per_step": int(os.getenv("MIDI_SMOOTHING_VALUE_PER_STEP", "3")),
+        "midi_glide_ms": float(os.getenv("MIDI_GLIDE_MS", "80")),
+        "midi_glide_ms_per_unit": float(os.getenv("MIDI_GLIDE_MS_PER_UNIT", "2")),
+        "midi_glide_adaptive": os.getenv("MIDI_GLIDE_ADAPTIVE", "1").strip().lower() not in ("0", "false", "no", "off"),
         "log_level": os.getenv("LOGLEVEL", "INFO"),
     }

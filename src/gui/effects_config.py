@@ -144,7 +144,7 @@ class EffectsConfigGUI:
         configs = []
         if self.config_path.exists():
             for folder in self.config_path.iterdir():
-                if folder.is_dir():
+                if folder.is_dir() and not folder.name.startswith(("_", ".")):
                     configs.append(folder.name)
         self.config_combo['values'] = sorted(configs)
 

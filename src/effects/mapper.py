@@ -203,17 +203,19 @@ class MIDIMapper:
         try:
             # Get the audio value for this mapping
             value = MIDIMapper.get_nested_value(frame, mapping.analysis_field)
-            logger.debug(f"  📊 Mapping '{mapping.analysis_field}' = {value}")
+            if logger.isEnabledFor(logging.DEBUG):
+                logger.debug(f"  📊 Mapping '{mapping.analysis_field}' = {value}")
             
             if value is None:
                 return events
             
             # Check each possible effect
             for effect_idx, effect_mapping in enumerate(mapping.possible_effects):
-                logger.debug(
-                    f"    Effect {effect_idx}: threshold={effect_mapping.threshold}, "
-                    f"range=[{effect_mapping.min_value}, {effect_mapping.max_value}]"
-                )
+                if logger.isEnabledFor(logging.DEBUG):
+                    logger.debug(
+                        f"    Effect {effect_idx}: threshold={effect_mapping.threshold}, "
+                        f"range=[{effect_mapping.min_value}, {effect_mapping.max_value}]"
+                    )
                 
                 # Check threshold condition
                 if effect_mapping.threshold is not None:
@@ -221,14 +223,17 @@ class MIDIMapper:
                     try:
                         numeric_value = float(value) if not isinstance(value, str) else None
                         if numeric_value is None:
-                            logger.debug(f"      Threshold check skipped (non-numeric value: {value})")
+                            if logger.isEnabledFor(logging.DEBUG):
+                                logger.debug(f"      Threshold check skipped (non-numeric value: {value})")
                             continue
                         
                         if numeric_value < effect_mapping.threshold:
-                            logger.debug(f"      Threshold not met: {numeric_value} < {effect_mapping.threshold}")
+                            if logger.isEnabledFor(logging.DEBUG):
+                                logger.debug(f"      Threshold not met: {numeric_value} < {effect_mapping.threshold}")
                             continue
                     except (ValueError, TypeError):
-                        logger.debug(f"      Cannot convert to numeric: {value}")
+                        if logger.isEnabledFor(logging.DEBUG):
+                            logger.debug(f"      Cannot convert to numeric: {value}")
                         continue
                 
                 # Map to MIDI value using custom MIDI range if specified
@@ -241,7 +246,8 @@ class MIDIMapper:
                     effect_mapping.midi_max
                 )
                 
-                logger.debug(f"      MIDI value: {midi_value}")
+                if logger.isEnabledFor(logging.DEBUG):
+                    logger.debug(f"      MIDI value: {midi_value}")
                 
                 # Create event for each effect in the mapping
                 # All effects use Control Change (CC), not Note On
@@ -254,9 +260,10 @@ class MIDIMapper:
                         control_value=midi_value,
                     )
                     events.append(event)
-                    logger.debug(
-                        f"      ✨ {effect.effect_name} (ch={effect.channel}, cc={effect.midi_code}, value={midi_value})"
-                    )
+                    if logger.isEnabledFor(logging.DEBUG):
+                        logger.debug(
+                            f"      ✨ {effect.effect_name} (ch={effect.channel}, cc={effect.midi_code}, value={midi_value})"
+                        )
         
         except Exception as e:
             logger.error(f"Error processing AudioDataMapping: {e}", exc_info=True)
@@ -291,10 +298,11 @@ class MIDIMapper:
                 )
 
                 events.append(event)
-                logger.debug(
-                    f"      ✨ {trigger.event_name} (ch={trigger.channel}, "
-                    f"cc={trigger.midi_code}, value={midi_value})"
-                )
+                if logger.isEnabledFor(logging.DEBUG):
+                    logger.debug(
+                        f"      ✨ {trigger.event_name} (ch={trigger.channel}, "
+                        f"cc={trigger.midi_code}, value={midi_value})"
+                    )
         
         except Exception as e:
             logger.error(f"Error processing EventTrigger: {e}", exc_info=True)

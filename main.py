@@ -28,7 +28,7 @@ class AudioToMIDIApp:
     INITIAL_CONNECT_ATTEMPTS = 3
     RECONNECT_DELAY_S = 1.0
     MAX_RECONNECT_DELAY_S = 10.0
-    STATS_INTERVAL_S = 30.0
+    STATS_INTERVAL_S = 10.0
 
     def __init__(
         self,
@@ -37,9 +37,9 @@ class AudioToMIDIApp:
         api_host: str = "127.0.0.1",
         api_port: int = 8768,
         midi_output: Optional[str] = None,
-        midi_smoothing_steps: int = 100,
-        midi_smoothing_delay: float = 0.01,
-        midi_smoothing_value_per_step: int = 3,
+        midi_glide_ms: float = 80.0,
+        midi_glide_ms_per_unit: float = 2.0,
+        midi_glide_adaptive: bool = True,
         show_dialogs: bool = True,
     ):
         """
@@ -51,9 +51,9 @@ class AudioToMIDIApp:
             api_host: MoshPro API host
             api_port: MoshPro API port
             midi_output: MIDI output port name (None for virtual)
-            midi_smoothing_steps: Max interpolation steps per CC glide (0 disables smoothing)
-            midi_smoothing_delay: Seconds between glide steps
-            midi_smoothing_value_per_step: MIDI units per glide step
+            midi_glide_ms: Longest CC glide (0 disables smoothing)
+            midi_glide_ms_per_unit: Glide time per MIDI unit of change
+            midi_glide_adaptive: Never glide longer than the CC's update interval
             show_dialogs: Ask (Tk dialog) whether to keep retrying when the API is unreachable
         """
         self.effects_config = effects_config
@@ -64,15 +64,17 @@ class AudioToMIDIApp:
 
         self.midi_generator = MIDIGenerator(
             output_port=midi_output,
-            smoothing_steps=midi_smoothing_steps,
-            smoothing_delay=midi_smoothing_delay,
-            smoothing_value_per_step=midi_smoothing_value_per_step,
+            glide_ms=midi_glide_ms,
+            glide_ms_per_unit=midi_glide_ms_per_unit,
+            adaptive_glide=midi_glide_adaptive,
         )
-        if midi_smoothing_steps > 0:
+        if midi_glide_ms > 0:
             logger.info(
-                f"MIDI value smoothing enabled: max {midi_smoothing_steps} steps, "
-                f"{midi_smoothing_delay * 1000:.0f}ms delay, {midi_smoothing_value_per_step} MIDI units per step"
+                f"CC glides: {midi_glide_ms_per_unit:g} ms per unit, at most {midi_glide_ms:g} ms"
+                + (", capped to each CC's update interval" if midi_glide_adaptive else "")
             )
+        else:
+            logger.info("CC glides disabled: values jump instantly")
 
         self.effect_state_manager = MIDIEffectStateManager(self.midi_generator)
 
@@ -110,13 +112,16 @@ class AudioToMIDIApp:
 
     async def _on_frame_received(self, frame: AudioAnalysisFrame):
         """Callback when a frame is received from the API."""
+        if self.state_machine.frames_processed == 0:
+            logger.info("Receiving analysis frames, sending MIDI")
         # fast.onset_detected/beat_detected are true for a single ~6ms hop, so pushed frames
         # usually miss them; the API's running counters catch every event in between.
         # (slow.onset_detected/beat_detected mean "any in the last ~2s" and are not events.)
         if frame.fast:
             for event_type in ("onset", "beat"):
                 if self._event_occurred(frame.fast, event_type):
-                    logger.debug(f"{event_type.capitalize()} event")
+                    if logger.isEnabledFor(logging.DEBUG):
+                        logger.debug(f"{event_type.capitalize()} event")
                     self.effect_state_manager.trigger_event(event_type)
 
         await self.state_machine.process_frame(frame)
@@ -247,7 +252,7 @@ class AudioToMIDIApp:
         self.receiver.stop()
         await self.effect_state_manager.stop()
         self.state_machine.reset()
-        self.disconnect_midi()
+        await self.midi_generator.aclose()
 
     def get_status(self) -> dict:
         return {
@@ -275,9 +280,9 @@ async def main():
         api_host=config["api_host"],
         api_port=config["api_port"],
         midi_output=config["midi_output"],
-        midi_smoothing_steps=config["midi_smoothing_steps"],
-        midi_smoothing_delay=config["midi_smoothing_delay"],
-        midi_smoothing_value_per_step=config["midi_smoothing_value_per_step"],
+        midi_glide_ms=config["midi_glide_ms"],
+        midi_glide_ms_per_unit=config["midi_glide_ms_per_unit"],
+        midi_glide_adaptive=config["midi_glide_adaptive"],
     )
 
     logger.info(f"Available effects configs: {ConfigLoader.list_visual_effects_configs()}")

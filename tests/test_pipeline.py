@@ -36,7 +36,7 @@ def test_string_values_map_stably():
 
 
 async def test_tier_is_evaluated_once_per_analysis_update(make_generator, port):
-    sm = AudioAnalysisStateMachine(make_generator(smoothing_steps=0), slow_config(randomness=0.5))
+    sm = AudioAnalysisStateMachine(make_generator(glide_ms=0), slow_config(randomness=0.5))
     # The API re-pushes the same slow block on every fast update
     for fast_ts in range(10):
         await sm.process_frame(AudioAnalysisFrame.from_dict(frame_dict(fast_ts=fast_ts, slow_ts=1.0)))
@@ -48,7 +48,7 @@ async def test_tier_is_evaluated_once_per_analysis_update(make_generator, port):
 
 async def test_custom_tonality_overrides_builtin(make_generator, port):
     blue = Tonality(name="C", color=(0, 0, 255), shape="circle", wheel_position=0)
-    sm = AudioAnalysisStateMachine(make_generator(smoothing_steps=0), {}, tonalities={"C": blue})
+    sm = AudioAnalysisStateMachine(make_generator(glide_ms=0), {}, tonalities={"C": blue})
     await sm.process_frame(AudioAnalysisFrame.from_dict(frame_dict(slow__detected_key="C")))
     assert sm.current_hue == AudioAnalysisStateMachine.rgb_to_hue((0, 0, 255))
     assert port.cc_values(AudioAnalysisStateMachine.HUE_CONTROL_CC) == [round(sm.current_hue * 127)]
@@ -71,3 +71,7 @@ def test_event_counters_fire_once_per_increment():
     assert not app._event_occurred(fast(6), "onset")
     assert not app._event_occurred(fast(0), "onset")  # Analysis restarted: resync
     assert app._event_occurred(fast(1), "onset")
+
+
+def test_config_listing_skips_pycache():
+    assert ConfigLoader.list_visual_effects_configs() == ["configA"]

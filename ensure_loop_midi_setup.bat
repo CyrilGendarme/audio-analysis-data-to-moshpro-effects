@@ -2,8 +2,12 @@
 
 if /I "%~1"=="--dry-run" set DRY_RUN=1
 
+REM Full paths: Git for Windows puts its own GNU find.exe first on PATH,
+REM which made the "already running" check always fail and relaunch loopMIDI.
+set SYS32=%SystemRoot%\System32
+
 REM --- Check if loopMIDI is already running ---
-tasklist /FI "IMAGENAME eq loopMIDI.exe" | find /I "loopMIDI.exe" >nul
+"%SYS32%\tasklist.exe" /FI "IMAGENAME eq loopMIDI.exe" | "%SYS32%\find.exe" /I "loopMIDI.exe" >nul
 
 if errorlevel 1 (
     echo loopMIDI not running ^> starting it...
@@ -11,7 +15,7 @@ if errorlevel 1 (
         start "" "C:\Program Files (x86)\Tobias Erichsen\loopMIDI\loopMIDI.exe"
         REM Give loopMIDI time to start, only when we just launched it.
         REM ping instead of timeout: timeout fails when stdin is redirected.
-        ping -n 4 127.0.0.1 >nul
+        "%SYS32%\ping.exe" -n 4 127.0.0.1 >nul
     ) else (
         echo DRY RUN: skipping loopMIDI startup wait.
     )
@@ -19,15 +23,16 @@ if errorlevel 1 (
     echo loopMIDI already running.
 )
 
-REM --- Ensure virtual MIDI ports exist in loopMIDI registry ---
+REM --- Ensure the virtual MIDI port exists in the loopMIDI registry ---
 echo Checking virtual MIDI port configuration...
-set RESTART_LOOPMIDI=0
 
-reg query "HKCU\Software\Tobias Erichsen\loopMIDI\Ports" /v "Audio Analysis To Moshpro" >nul 2>&1
+"%SYS32%\reg.exe" query "HKCU\Software\Tobias Erichsen\loopMIDI\Ports" /v "Audio Analysis To Moshpro" >nul 2>&1
 if errorlevel 1 (
     echo Creating virtual port: Audio Analysis To Moshpro...
-    reg add "HKCU\Software\Tobias Erichsen\loopMIDI\Ports" /v "Audio Analysis To Moshpro" /t REG_DWORD /d 1 /f
-    set RESTART_LOOPMIDI=1
+    if not "%DRY_RUN%"=="1" (
+        "%SYS32%\reg.exe" add "HKCU\Software\Tobias Erichsen\loopMIDI\Ports" /v "Audio Analysis To Moshpro" /t REG_DWORD /d 1 /f
+        echo Restart loopMIDI to create the new port.
+    )
 ) else (
     echo Virtual port Audio Analysis To Moshpro already configured.
 )

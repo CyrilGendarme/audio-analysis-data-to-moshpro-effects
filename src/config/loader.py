@@ -266,7 +266,7 @@ class ConfigLoader:
         if not base.exists():
             return []
 
-        configs = [d.name for d in base.iterdir() if d.is_dir()]
+        configs = [d.name for d in base.iterdir() if d.is_dir() and not d.name.startswith(("_", "."))]
         return sorted(configs)
 
     @staticmethod

@@ -20,10 +20,7 @@ following the mappings you configure, and sends them to MoshPro through a virtua
    pip install -r requirements.txt
    ```
 2. **Start the analysis app** (`moshpro-spout-obs-glue-script`) so its API listens on `127.0.0.1:8768`.
-3. **Run:**
-   ```powershell
-   python main.py
-   ```
+3. **Run** `python main.py`, or the *Python: Normal Run* launch config in VS Code.
    On start-up the app runs `ensure_loop_midi_setup.bat`, which launches loopMIDI if needed and registers
    the **`Audio Analysis To Moshpro`** port. It then sets every known effect CC to 0 and starts listening.
 4. **In MoshPro**, select `Audio Analysis To Moshpro` as MIDI input and bind effect parameters to the CCs
@@ -47,9 +44,9 @@ Set them in the shell or in a `.env` file at the project root (see `.env.example
 | `EFFECTS_CONFIG` | `configA` | Folder in `visual_effects_configs/` |
 | `TONALITY_CONFIG` | `config_1` | File in `tonality_configs/` (without `.py`) |
 | `MIDI_OUTPUT` | `Audio Analysis To Moshpro` | MIDI output port (also matches auto-numbered names like `… 4`) |
-| `MIDI_SMOOTHING_STEPS` | `100` | Max steps per CC glide; `0` disables smoothing |
-| `MIDI_SMOOTHING_DELAY` | `0.01` | Seconds between glide steps |
-| `MIDI_SMOOTHING_VALUE_PER_STEP` | `3` | MIDI units moved per glide step (smaller = smoother) |
+| `MIDI_GLIDE_MS` | `80` | Longest time a CC takes to glide to a new value; `0` = instant jumps |
+| `MIDI_GLIDE_MS_PER_UNIT` | `2` | Glide time per MIDI unit of change (small changes arrive sooner) |
+| `MIDI_GLIDE_ADAPTIVE` | `1` | Never glide longer than the time since that CC's previous update |
 | `LOGLEVEL` | `INFO` | `DEBUG` logs every mapping and MIDI message |
 
 ### Effects configs: `visual_effects_configs/<name>/`
@@ -100,14 +97,20 @@ The mapping rules are:
 Run with `EFFECTS_CONFIG=myConfig python main.py`. The legacy `TRIGGERS = [EventTrigger(...)]` format is
 still accepted when a file has no `MAPPINGS`.
 
-**Shipped `configA`.** All of its mappings are in `slow.py`. The example envelopes are commented out.
+**Shipped `configA`.** All of its mappings are in `slow.py`. The audio ranges are calibrated on live
+values, and the example beat envelope is commented out.
 
-| Effect (CC) | Driven by | MIDI range |
+| Effect (CC) | Driven by | Audio range → MIDI range |
 |---|---|---|
-| hue cycle amount (1) | `slow.overall_amplitude` 0–1 | 64–127 |
-| wobble (5) | `slow.average_energy` 0–1 | 20–89 |
-| posterize (16) | `slow.spectral_density_mid` 0–1 | 0–127 |
-| grain (15) | `slow.spectral_density_high` 0–1 | 0–70, randomness 0.02 |
+| hue cycle amount (1) | `slow.overall_amplitude` | 0.40–0.85 → 64–127 |
+| wobble (5) | `slow.average_energy` | 0.05–0.35 → 20–89 |
+| posterize (16) | `slow.spectral_density_mid` | 0–0.20 → 0–127 |
+| grain (15) | `slow.spectral_density_high` | 0–0.03 → 0–70, randomness 0.02 |
+
+**Calibrating.** Pick ranges from the values your music actually produces, not from the nominal 0–1.
+Open `http://127.0.0.1:8768/features` while music plays, or run with `LOGLEVEL=DEBUG`. The spectral
+densities are shares of the total that add up to about 1, so mid and high stay small. If an effect barely
+moves, narrow its range; if it sits at its max, widen it.
 
 ### Tonality configs: `tonality_configs/<name>.py`
 
@@ -181,16 +184,34 @@ then appears in both GUIs and gets reset to 0 at start-up.
    (`src/effects/`) when that tier has new data, and sends the key hue on key changes.
 4. **Envelopes.** `MIDIEffectStateManager` (`src/effects/state.py`) renders playing envelopes in a
    background task at ~250 Hz on wall-clock time. The task sleeps while nothing plays.
-5. **MIDI out.** `MIDIGenerator` (`src/midi/`) glides each CC towards its latest value in a
-   background task, so a new value redirects a glide in progress and nothing blocks the event loop.
-   Values the port already holds are not re-sent. Envelopes bypass glides, since they are already shaped.
+5. **MIDI out.** `MIDIGenerator` (`src/midi/`) glides each CC linearly to its new value. The first step
+   is written immediately, and a glide lasts the shortest of: 2 ms per MIDI unit of change, 80 ms, and the
+   time since that CC's previous update. One background task renders all glides every 2 ms; a new value
+   takes over from the current position. Values the port already holds are not re-sent. Envelopes bypass
+   glides, since they are already shaped.
 6. **Connection.** If the API stops after a successful connection, the app reconnects on its own with a
    1 s → 10 s backoff. Before the first connection, it asks after 3 failed attempts whether to keep retrying.
 
-A summary line is logged every 30 s with frames processed and skipped, tier evaluations, and MIDI
+A summary line is logged every 10 s with frames processed and skipped, tier evaluations, and MIDI
 messages sent. On exit, the app settles envelopes, sends All Notes Off and closes the port.
 
 ---
+
+## Latency
+
+From sound to MoshPro, the delay adds up from these stages:
+
+| Stage | Typical delay | How to reduce it |
+|---|---|---|
+| Audio capture + analysis | 5–25 ms (`fast.audio_age_s`) | Analysis app latency profile |
+| API push interval | 17 ms (`balanced`, 60 Hz) → 2 ms (480 Hz) | `MOSHPRO_LATENCY_PROFILE=low` / `ultra` in the analysis app |
+| Feature tier | `fast`/`medium`: every hop. `slow`: every 25–250 ms, averaged over ~2 s | Use `fast.*`/`medium.*` features for anything that should hit on time |
+| This app, frame → first MIDI message | < 1 ms | — |
+| CC glide to the new value | ≤ 80 ms, less for small changes or frequent updates | `MIDI_GLIDE_MS` (0 = instant) |
+| Envelope peak | `duration_ms` / 2 after the onset or beat | Shorter `duration_ms` |
+
+The feature tier usually matters most. `configA` uses `slow.*` features, which are smoothed
+over a ~2 s window: good for slow drifts, but they will always lag behind the beat.
 
 ## Tools
 
@@ -198,7 +219,7 @@ messages sent. On exit, the app settles envelopes, sends All Notes Off and close
 |---|---|
 | `python effects_config_gui_launcher.py` | **Effects Config GUI**: pick or create a config, add or remove mappings (Mappings tab) and envelopes (Envelopes tab), and export a MoshPro preset (Export tab). The preset is a `.pmpreset` written to `%APPDATA%\Mosh-Pro\Presets\Special Configs\`, with each effect's MIDI modulator bound to the port. The GUI edits the tier files in place and refuses to write invalid Python. |
 | `python gui_helper.py` | **MIDI Helper GUI**: pick an effect and send a CC or note by hand. Useful for MIDI-learn in MoshPro and for checking the port. |
-| `python example_midi_smoothing.py` | Demo of CC glides with different smoothing settings |
+| `python example_midi_smoothing.py` | Demo of CC glides with different glide settings |
 | `ensure_loop_midi_setup.bat --dry-run` | Checks the loopMIDI setup without starting anything |
 
 ### Optional: random progressive effects
@@ -237,11 +258,19 @@ tests/                          pytest suite
 
 - **`Failed to connect to ws://127.0.0.1:8768/ws`**: the analysis app isn't running, or it uses another
   host/port. Check `http://127.0.0.1:8768/health` in a browser.
-- **MoshPro doesn't react**: check that MoshPro's MIDI input is `Audio Analysis To Moshpro`, then send a CC
-  with `python gui_helper.py`. Run with `LOGLEVEL=DEBUG` to see every CC sent.
-- **Effects jitter**: lower `randomness`, or raise `MIDI_SMOOTHING_STEPS` / lower `MIDI_SMOOTHING_VALUE_PER_STEP`.
-- **Effects feel late**: set `MIDI_SMOOTHING_STEPS=0` for instant jumps, and use `fast.*` features for
-  anything rhythmic.
+- **Nothing seems to happen**: the console logs "Receiving analysis frames" on the first frame, then
+  stats every 10 s. To see every CC sent, use the *Python: Run (log every MIDI message)* launch config
+  (`LOGLEVEL=DEBUG`).
+- **MoshPro doesn't react**: check that MoshPro's MIDI input is `Audio Analysis To Moshpro`. loopMIDI may
+  show it as `… 3`, which is the same port. Then send a CC by hand with `python gui_helper.py`.
+- **loopMIDI shows traffic but MoshPro doesn't move**: MoshPro opens its MIDI inputs only when a preset is
+  loaded or a MIDI-learn ends. It doesn't reopen them if the port disappears and comes back, for example
+  when loopMIDI restarts. **Reload the preset** in MoshPro, or restart MoshPro. A modulator also reacts
+  only when its device is exactly `Audio Analysis To Moshpro` and its CC matches; the MIDI channel is
+  ignored.
+- **An effect barely moves**: its audio range is too wide for your music (see *Calibrating*).
+- **Effects jitter**: lower `randomness`, or raise `MIDI_GLIDE_MS` / `MIDI_GLIDE_MS_PER_UNIT`.
+- **Effects feel late**: see *Latency* below.
 - **A config fails to load**: check the log for the tier file named in the error. The other tiers still load.
 
 ## Development

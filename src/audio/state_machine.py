@@ -107,7 +107,8 @@ class AudioAnalysisStateMachine:
     def transition(self, new_state: StateMachineState):
         """Transition to new state."""
         if self.state != new_state:
-            logger.debug(f"State transition: {self.state.value} -> {new_state.value}")
+            if logger.isEnabledFor(logging.DEBUG):
+                logger.debug(f"State transition: {self.state.value} -> {new_state.value}")
             self.state = new_state
 
     def _get_triggers_for_tier(self, tier: str) -> List[EventTrigger]:
@@ -124,7 +125,8 @@ class AudioAnalysisStateMachine:
             List of EventTrigger objects
         """
         if tier not in self.triggers_config:
-            logger.debug(f"No config for tier: {tier}")
+            if logger.isEnabledFor(logging.DEBUG):
+                logger.debug(f"No config for tier: {tier}")
             return []
 
         tier_config = self.triggers_config[tier]
@@ -211,7 +213,8 @@ class AudioAnalysisStateMachine:
             events.extend(self.random_effect_manager.update_from_frame(frame))
 
         if events:
-            logger.debug(f"Generated {len(events)} MIDI events")
+            if logger.isEnabledFor(logging.DEBUG):
+                logger.debug(f"Generated {len(events)} MIDI events")
             self.midi_generator.send_events(events)
             if self.on_event_callback:
                 self.on_event_callback(events)
