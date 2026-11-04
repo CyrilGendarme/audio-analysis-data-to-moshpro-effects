@@ -27,6 +27,55 @@
             }
         },
         {
+            "name": "Python: Run + video stream + lights (local Pi agent)",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/main.py",
+            "console": "integratedTerminal",
+            "justMyCode": true,
+            "cwd": "${workspaceFolder}",
+            "env": {
+                "PYTHONUNBUFFERED": "1",
+                "VIDEO_ENABLED": "1",
+                "LIGHTS_HOST": "127.0.0.1",
+                "LIGHTS_COUNT": "60"
+            }
+        },
+        {
+            "name": "Python: Run video + lights only (no MIDI)",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/main.py",
+            "console": "integratedTerminal",
+            "justMyCode": true,
+            "cwd": "${workspaceFolder}",
+            "env": {
+                "PYTHONUNBUFFERED": "1",
+                "MIDI_ENABLED": "0",
+                "VIDEO_ENABLED": "1",
+                "LIGHTS_HOST": "127.0.0.1"
+            }
+        },
+        {
+            "name": "Pi agent: simulated LED strip (local test)",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/pi_agent/led_agent.py",
+            "console": "integratedTerminal",
+            "justMyCode": true,
+            "cwd": "${workspaceFolder}",
+            "env": {
+                "PYTHONUNBUFFERED": "1"
+            },
+            "args": [
+                "--simulate",
+                "--bind",
+                "127.0.0.1",
+                "--leds",
+                "60"
+            ]
+        },
+        {
             "name": "Python: Debug",
             "type": "debugpy",
             "request": "launch",

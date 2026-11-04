@@ -120,4 +120,51 @@ def get_app_config() -> dict:
         "midi_glide_ms_per_unit": float(os.getenv("MIDI_GLIDE_MS_PER_UNIT", "2")),
         "midi_glide_adaptive": os.getenv("MIDI_GLIDE_ADAPTIVE", "1").strip().lower() not in ("0", "false", "no", "off"),
         "log_level": os.getenv("LOGLEVEL", "INFO"),
+        "midi_enabled": _flag("MIDI_ENABLED", True),
+        "video": _video_options(),
+        "lights": _lights_options(),
+    }
+
+
+def _flag(name: str, default: bool) -> bool:
+    value = os.getenv(name)
+    if value is None or not value.strip():
+        return default
+    return value.strip().lower() not in ("0", "false", "no", "off")
+
+
+def _video_options():
+    """VideoOutput settings, or None when VIDEO_ENABLED is off."""
+    if not _flag("VIDEO_ENABLED", False):
+        return None
+    from ..video.stream import DEFAULT_OUTPUT
+
+    options = {
+        "source": os.getenv("VIDEO_SOURCE", "plasma"),
+        "output": os.getenv("VIDEO_OUTPUT", DEFAULT_OUTPUT),
+        "backend": os.getenv("VIDEO_RENDERER", "auto"),
+        "encoder": os.getenv("VIDEO_ENCODER", "auto"),
+        "bitrate": os.getenv("VIDEO_BITRATE") or None,
+    }
+    size = os.getenv("VIDEO_SIZE", "").lower().strip()
+    if size:
+        width, height = size.split("x")
+        options["width"], options["height"] = int(width), int(height)
+    if os.getenv("VIDEO_FPS"):
+        options["fps"] = float(os.getenv("VIDEO_FPS"))
+    return options
+
+
+def _lights_options():
+    """LightsOutput settings, or None when LIGHTS_HOST is empty."""
+    host = os.getenv("LIGHTS_HOST", "").strip()
+    if not host:
+        return None
+    return {
+        "host": host,
+        "port": int(os.getenv("LIGHTS_PORT", "4048")),
+        "pixel_count": int(os.getenv("LIGHTS_COUNT", "60")),
+        "fps": float(os.getenv("LIGHTS_FPS", "60")),
+        "mirror": _flag("LIGHTS_MIRROR", True),
+        "follow_key": _flag("LIGHTS_FOLLOW_KEY", True),
     }

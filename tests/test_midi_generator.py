@@ -99,11 +99,12 @@ async def test_zero_glide_jumps(make_generator, port):
 
 
 def test_blocking_glide_outside_event_loop(make_generator, port):
-    gen = make_generator(glide_ms=30, adaptive_glide=False)
+    gen = make_generator(glide_ms=120, adaptive_glide=False)
     gen.send_control_change(3, 0)
     gen.send_control_change(3, 100)
     values = port.cc_values(3)
-    assert values[-1] == 100 and len(values) > 3
+    assert values[-1] == 100 and len(values) >= 3  # Intermediate values, not a jump
+    assert values == sorted(values)
 
 
 def test_values_are_clamped(make_generator, port):

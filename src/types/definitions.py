@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass, field, fields
 from enum import Enum
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 
 class AnalysisTier(Enum):
@@ -197,10 +197,32 @@ class EventEnvelope:
     - 100-200ms: ramp from midi_max back to midi_min
     """
     event_type: str  # "onset" or "beat"
-    effect: 'MoshProEffect'  # Effect to control
+    effect: 'MoshProEffect | ControlTarget'  # Effect to control
     midi_min: int = 0        # Resting MIDI value (0-127)
     midi_max: int = 127      # Peak MIDI value (0-127)
     duration_ms: float = 100  # Total envelope duration in milliseconds
+
+
+@dataclass(frozen=True)
+class ControlTarget:
+    """A named parameter of a non-MIDI output (video effect, light), e.g. "video.wobble".
+
+    Usable anywhere a MoshProEffect is (EffectMapping.effect, EventEnvelope.effect).
+    The mapped 0-127 value is published on the control bus as 0-1.
+    Ready-made targets: ``from src.outputs.targets import VIDEO, LIGHTS``.
+    """
+    name: str
+
+    @property
+    def effect_name(self) -> str:  # Same attribute as MoshProEffect, for logs and GUIs
+        return self.name
+
+
+@dataclass
+class ControlEvent:
+    """A value for a ControlTarget (0-1), produced alongside MIDI events."""
+    name: str
+    value: float
 
 
 @dataclass
@@ -264,7 +286,7 @@ class EffectMapping:
     """
     min_value: float  # Minimum value of audio analysis field
     max_value: float  # Maximum value of audio analysis field
-    effect: List[MoshProEffect]  # MoshPro effects controlled by this range
+    effect: Sequence['MoshProEffect | ControlTarget']  # Effects controlled by this range
     randomness: float = 0.0  # Adds variation (0-1)
     threshold: Optional[float] = None  # Optional: for trigger-style effects
     midi_min: int = 0  # Minimum MIDI output value (0-127). Default 0.

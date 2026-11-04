@@ -17,6 +17,7 @@ the time, widen max_value; if it barely moves, narrow the range.
 
 from src.effects.available import (GRAIN, HUE_CYCLE_AMOUNT, POSTERIZE,
                                    RGB_SHIFT, WOBBLE)
+from src.outputs.targets import LIGHTS, VIDEO
 from src.types import AudioDataMapping, EffectMapping, EventEnvelope
 
 MAPPINGS = [
@@ -75,6 +76,15 @@ MAPPINGS = [
                 effect=GRAIN,
                 randomness=0.02,
             ),
+        ],
+    ),
+
+    # Loudness also sets the video's animation speed and the LED master brightness
+    AudioDataMapping(
+        analysis_field="slow.overall_amplitude",
+        possible_effects=[
+            EffectMapping(min_value=0.40, max_value=0.85, midi_min=20, midi_max=100, effect=[VIDEO.SPEED]),
+            EffectMapping(min_value=0.40, max_value=0.85, midi_min=50, midi_max=127, effect=[LIGHTS.INTENSITY]),
         ],
     ),
 ]

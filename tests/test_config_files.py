@@ -28,7 +28,7 @@ def test_parse_real_config_keeps_multiline_items_whole():
     content = (CONFIG_A / "slow.py").read_text(encoding="utf-8")
     _, items, after = ConfigFileOperations.parse_list_content(content, "MAPPINGS")
     real = [item for item in items if "AudioDataMapping(" in item]
-    assert len(real) == 4
+    assert len(real) == 5
     assert all(item.rstrip().endswith(")") for item in real)
     assert "MAPPINGS" not in after
 
@@ -56,7 +56,7 @@ def test_add_then_remove_mapping(configs):
         configs, "copyA", "slow", ConfigFileOperations.replace_list(content, "MAPPINGS", items + [code]))
 
     loaded = load_slow(configs)
-    assert len(loaded) == 5
+    assert len(loaded) == 6
     assert loaded[-1] == mapping  # midi_min/midi_max survive (they used to be dropped)
 
     content = ConfigFileOperations.read_tier_file(configs, "copyA", "slow")
@@ -64,7 +64,7 @@ def test_add_then_remove_mapping(configs):
     kept = [item for item in items if not item_matches_field(item, "slow.peak")]
     ConfigFileOperations.write_tier_file(
         configs, "copyA", "slow", ConfigFileOperations.replace_list(content, "MAPPINGS", kept))
-    assert len(load_slow(configs)) == 4
+    assert len(load_slow(configs)) == 5
 
 
 def test_add_imports_merges_existing_parenthesized_import():
@@ -96,7 +96,7 @@ def test_envelope_code_and_matching():
 def test_write_refuses_invalid_python(configs):
     with pytest.raises(SyntaxError):
         ConfigFileOperations.write_tier_file(configs, "copyA", "slow", "MAPPINGS = [\n")
-    assert len(load_slow(configs)) == 4
+    assert len(load_slow(configs)) == 5
 
 
 @pytest.mark.parametrize("feature,tier", [

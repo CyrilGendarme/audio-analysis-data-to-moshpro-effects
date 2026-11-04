@@ -3,6 +3,8 @@
 from .definitions import (
     AnalysisTier,
     MoshProEffect,
+    ControlTarget,
+    ControlEvent,
     AudioDataMapping,
     EffectMapping,
     EventEnvelope,
@@ -21,6 +23,8 @@ from .definitions import (
 __all__ = [
     "AnalysisTier",
     "MoshProEffect",
+    "ControlTarget",
+    "ControlEvent",
     "AudioDataMapping",
     "EffectMapping",
     "EventEnvelope",

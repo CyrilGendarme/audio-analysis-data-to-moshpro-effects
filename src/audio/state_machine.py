@@ -7,7 +7,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from ..config import RandomProgressiveEffectManager
 from ..effects import MIDIMapper
 from ..midi import MIDIGenerator
-from ..types import AudioAnalysisFrame, EventTrigger, MIDIEvent, Tonality
+from ..types import AudioAnalysisFrame, ControlEvent, EventTrigger, MIDIEvent, Tonality
 from .tonality_mapper import TonalityMapper
 
 logger = logging.getLogger(__name__)
@@ -45,6 +45,7 @@ class AudioAnalysisStateMachine:
         on_event_callback: Optional[Callable[[List[MIDIEvent]], None]] = None,
         random_effect_manager: Optional[RandomProgressiveEffectManager] = None,
         tonalities: Optional[Dict[str, Tonality]] = None,
+        control_bus=None,
     ):
         """
         Initialize state machine.
@@ -56,6 +57,8 @@ class AudioAnalysisStateMachine:
             random_effect_manager: Optional manager for random progressive effects
             tonalities: Optional key -> Tonality overrides (e.g. from a tonality config);
                 keys not listed fall back to the built-in circle-of-fifths map
+            control_bus: Optional ControlBus receiving video/light control values
+                (mappings whose effect is a ControlTarget) and the key hue
         """
         self.midi_generator = midi_generator
         self.triggers_config = triggers_config
@@ -67,6 +70,7 @@ class AudioAnalysisStateMachine:
         self.current_hue: Optional[float] = None  # 0-1 hue value
         self.active_notes: Dict[int, int] = {}  # note -> velocity mapping
         self.tonalities: Dict[str, Tonality] = dict(tonalities or {})
+        self.control_bus = control_bus
         # Triggers per tier, resolved once (the config does not change at runtime)
         self._tier_triggers: Dict[str, list] = {
             tier: self._get_triggers_for_tier(tier) for tier in self.TIERS
@@ -204,6 +208,8 @@ class AudioAnalysisStateMachine:
                 if hue_event:
                     events.append(hue_event)
                     self.current_hue = new_hue
+                if self.control_bus is not None:
+                    self.control_bus.set("key.hue", new_hue, smooth=False)
                 logger.info(
                     f"Key changed to {self.last_key}: color={tonality.color}, "
                     f"shape={tonality.shape}, hue={new_hue:.3f}"
@@ -215,7 +221,14 @@ class AudioAnalysisStateMachine:
         if events:
             if logger.isEnabledFor(logging.DEBUG):
                 logger.debug(f"Generated {len(events)} MIDI events")
-            self.midi_generator.send_events(events)
+            midi_events = []
+            for event in events:
+                if isinstance(event, ControlEvent):
+                    if self.control_bus is not None:
+                        self.control_bus.set(event.name, event.value)
+                else:
+                    midi_events.append(event)
+            self.midi_generator.send_events(midi_events)
             if self.on_event_callback:
                 self.on_event_callback(events)
 
@@ -325,6 +338,8 @@ class AudioAnalysisStateMachine:
         self.current_hue = None
         self.active_notes = {}
         self._tier_versions.clear()
+        if self.control_bus is not None:
+            self.control_bus.reset()
         self.midi_generator.panic()
         logger.info("State machine reset")
 

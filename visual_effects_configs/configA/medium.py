@@ -1,21 +1,40 @@
 """
-Visual effects configuration for configA - Medium features effects.
+configA - medium features (frequency bands, updated every analysis hop).
 
-Medium features are updated at mid-term intervals and include:
-- bass_energy: 0-1 (20-250Hz)
-- mid_energy: 0-1 (250-4000Hz)
-- high_energy: 0-1 (4000-20000Hz)
-- bass_energy_delta: change in bass
-- overall_energy_delta: change in overall energy
-
-configA: No medium-tier effects mapped (all effects controlled via slow/fast tiers)
+bass/mid/high_energy are relative to each band's recent peak (0-1), so they
+adapt to the track's loudness: good for continuous, responsive control.
+Video/light targets only act when that output is enabled.
 """
 
+from src.outputs.targets import LIGHTS, VIDEO
 from src.types import AudioDataMapping, EffectMapping
 
-# No mappings for configA medium-tier
 MAPPINGS = [
+    # Bass: video wobble + bulge, LED strip fill (VU meter from the centre)
+    AudioDataMapping(
+        analysis_field="medium.bass_energy",
+        possible_effects=[
+            EffectMapping(min_value=0.1, max_value=0.9, midi_min=0, midi_max=70, effect=[VIDEO.WOBBLE]),
+            EffectMapping(min_value=0.5, max_value=1.0, midi_min=0, midi_max=40, effect=[VIDEO.BULGE]),
+            EffectMapping(min_value=0.05, max_value=0.9, midi_min=15, midi_max=127, effect=[LIGHTS.FILL]),
+        ],
+    ),
+    # Mids: hue rotation strength (rotates towards the detected key's colour)
+    AudioDataMapping(
+        analysis_field="medium.mid_energy",
+        possible_effects=[
+            EffectMapping(min_value=0.1, max_value=0.9, midi_min=20, midi_max=127, effect=[VIDEO.HUE_AMOUNT]),
+        ],
+    ),
+    # Highs: grain + glow on the video, sparkles on the strip
+    AudioDataMapping(
+        analysis_field="medium.high_energy",
+        possible_effects=[
+            EffectMapping(min_value=0.2, max_value=1.0, midi_min=0, midi_max=60, effect=[VIDEO.GRAIN]),
+            EffectMapping(min_value=0.3, max_value=1.0, midi_min=0, midi_max=80, effect=[VIDEO.GLOW]),
+            EffectMapping(min_value=0.4, max_value=1.0, midi_min=0, midi_max=90, effect=[LIGHTS.SPARKLE]),
+        ],
+    ),
 ]
 
-# For backward compatibility with legacy EventTrigger-based code
 TRIGGERS = []

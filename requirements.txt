@@ -5,6 +5,11 @@ pyyaml               # MoshPro preset export
 python-dotenv        # optional: loads .env
 aiohttp              # one-shot HTTP pull (WebSocketReceiver.get_current_frame) and tests
 
+# Video layer (VIDEO_ENABLED=1); ffmpeg itself must be installed, or `pip install imageio-ffmpeg`
+numpy
+opencv-python-headless
+moderngl             # GPU rendering; without it (or a GPU driver) the CPU renderer is used
+
 # Development
 pytest>=8
 pytest-asyncio>=0.23

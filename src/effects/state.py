@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
 from ..midi import MIDIGenerator
-from ..types import AudioDataMapping, EventEnvelope, MoshProEffect
+from ..types import AudioDataMapping, ControlTarget, EventEnvelope, MoshProEffect
 
 logger = logging.getLogger(__name__)
 
@@ -85,8 +85,9 @@ class MIDIEffectStateManager:
 
     ENVELOPE_TICK_S = 0.004  # Envelope render rate (~250 Hz), only while envelopes play
 
-    def __init__(self, midi_generator: MIDIGenerator):
+    def __init__(self, midi_generator: MIDIGenerator, control_bus=None):
         self.midi_generator = midi_generator
+        self.control_bus = control_bus  # Receives envelopes whose effect is a ControlTarget
         self.audio_data_states: Dict[str, AudioDataState] = {}
         self.rapidness_multiplier = 1.0
         self.global_randomness = 0.0
@@ -106,10 +107,14 @@ class MIDIEffectStateManager:
     def register_event_envelope(self, envelope: EventEnvelope):
         """Register an envelope to play whenever its event type fires."""
         self.event_envelopes.setdefault(envelope.event_type, []).append(envelope)
+        effect = envelope.effect
+        where = (
+            f"control {effect.name}" if isinstance(effect, ControlTarget)
+            else f"CC {effect.midi_code} ch {effect.channel}"
+        )
         logger.info(
-            f"✓ Registered envelope: {envelope.event_type:10} → "
-            f"{envelope.effect.effect_name:15} (CC {envelope.effect.midi_code:2} ch {envelope.effect.channel}) "
-            f"{envelope.midi_min}→{envelope.midi_max} over {envelope.duration_ms}ms"
+            f"Registered envelope: {envelope.event_type} -> {effect.effect_name} ({where}) "
+            f"{envelope.midi_min}->{envelope.midi_max} over {envelope.duration_ms}ms"
         )
 
     def trigger_event(self, event_type: str, timestamp_ms: float = 0.0):
@@ -118,8 +123,20 @@ class MIDIEffectStateManager:
         if not envelopes:
             return
         now = time.monotonic()
+        midi_started = False
         for envelope in envelopes:
+            if isinstance(envelope.effect, ControlTarget):
+                # Video/light envelope: the bus renders it at each output's frame time
+                if self.control_bus is not None:
+                    self.control_bus.pulse(
+                        envelope.effect.name, envelope.midi_min / 127.0, envelope.midi_max / 127.0,
+                        envelope.duration_ms / 1000.0, source=id(envelope),
+                    )
+                continue
             self._playing[id(envelope)] = EventEnvelopePlayback(envelope=envelope, started_at=now)
+            midi_started = True
+        if not midi_started:
+            return
         if logger.isEnabledFor(logging.DEBUG):
             logger.debug(f"Event '{event_type}' started {len(envelopes)} envelope(s)")
         # Render the attack right away rather than on the next tick

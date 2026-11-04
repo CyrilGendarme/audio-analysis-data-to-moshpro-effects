@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Tuple
 
 from ..effects import available as available_moshpro_effects
-from ..types import AudioDataMapping, EventEnvelope, MoshProEffect
+from ..types import AudioDataMapping, ControlTarget, EventEnvelope, MoshProEffect
 
 logger = logging.getLogger(__name__)
 
@@ -228,6 +228,9 @@ class ConfigCodeGenerator:
     @staticmethod
     def effect_to_code(effect: MoshProEffect) -> str:
         """Expression referencing ``effect`` (its available.py constant when there is one)."""
+        if isinstance(effect, ControlTarget):  # e.g. VIDEO.WOBBLE (from src.outputs.targets)
+            group, _, control = effect.name.partition(".")
+            return f"{group.upper()}.{control.upper()}"
         name = effect_constant_name(effect)
         if name:
             return f"{name}[0]"

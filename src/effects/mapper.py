@@ -5,8 +5,8 @@ import random
 import zlib
 from typing import Any, Dict, Union
 
-from ..types import (AudioAnalysisFrame, AudioDataMapping, EffectMapping,
-                     EventTrigger, MIDIEvent)
+from ..types import (AudioAnalysisFrame, AudioDataMapping, ControlEvent,
+                     ControlTarget, EffectMapping, EventTrigger, MIDIEvent)
 
 logger = logging.getLogger(__name__)
 
@@ -252,6 +252,10 @@ class MIDIMapper:
                 # Create event for each effect in the mapping
                 # All effects use Control Change (CC), not Note On
                 for effect in effect_mapping.effect:
+                    if isinstance(effect, ControlTarget):
+                        # Video / light parameter: published on the control bus as 0-1
+                        events.append(ControlEvent(name=effect.name, value=midi_value / 127.0))
+                        continue
                     event = MIDIEvent(
                         channel=effect.channel,
                         note=None,

@@ -56,7 +56,7 @@ async def test_custom_tonality_overrides_builtin(make_generator, port):
 
 def test_shipped_configs_load():
     config = ConfigLoader.load_visual_effects_config("configA")
-    assert len(config["slow"]["data"]) == 4
+    assert len(config["slow"]["data"]) == 5
     assert len(ConfigLoader.load_tonality_config("config_1")) >= 12
 
 

@@ -1,13 +1,19 @@
-# Audio Analysis → MoshPro Effects
+# Audio Analysis → MoshPro Effects, Video & Lights
 
-Drives MoshPro visual effects from live music. The app subscribes to the real-time
-audio analysis API of the `moshpro-spout-obs-glue-script` analysis app, turns the
-features it receives (energy, spectral bands, onsets, beats, key…) into MIDI Control Change messages
-following the mappings you configure, and sends them to MoshPro through a virtual MIDI port.
+Turns live music into visuals. The app subscribes to the real-time audio analysis API of the
+`moshpro-spout-obs-glue-script` analysis app and, following the mappings you configure, drives up to
+three outputs at once from the same features (energy, spectral bands, onsets, beats, key…):
+
+- **MoshPro**: MIDI Control Change messages through a virtual MIDI port.
+- **Video**: its own animated video layer (an image or a generated pattern with MoshPro-like effects),
+  rendered on the GPU or CPU and streamed with ffmpeg (SRT/UDP) to OBS, ffmpeg or any player, on this
+  machine or across the network.
+- **Lights**: a WS2812/NeoPixel LED strip on a Raspberry Pi, over the network.
 
 ```
- audio ──► analysis app (glue script) ──WebSocket /ws──► this app ──MIDI CC──► loopMIDI ──► MoshPro
-                                         60–480 Hz                  "Audio Analysis To Moshpro"
+                                                          ┌─ MIDI CC ──► loopMIDI ──► MoshPro
+ audio ──► analysis app ──WebSocket /ws──► this app ──────┼─ H.264 / SRT ──► OBS, ffmpeg, ffplay
+            (glue script)   60–480 Hz                     └─ DDP / UDP ──► Raspberry Pi ──► LED strip
 ```
 
 ---
@@ -30,6 +36,10 @@ following the mappings you configure, and sends them to MoshPro through a virtua
 On macOS/Linux the loopMIDI step is skipped: create a virtual MIDI port with the same name (IAC Driver,
 ALSA…) or set `MIDI_OUTPUT`.
 
+**Video and lights are off by default.** Turn them on with `VIDEO_ENABLED=1` and/or `LIGHTS_HOST=<pi address>`
+(see [Video output](#video-output) and [LED lights](#led-lights-raspberry-pi)). With `MIDI_ENABLED=0` the
+app runs without MoshPro, for example on a Linux machine that only does video and lights.
+
 ---
 
 ## Configuration
@@ -47,7 +57,23 @@ Set them in the shell or in a `.env` file at the project root (see `.env.example
 | `MIDI_GLIDE_MS` | `80` | Longest time a CC takes to glide to a new value; `0` = instant jumps |
 | `MIDI_GLIDE_MS_PER_UNIT` | `2` | Glide time per MIDI unit of change (small changes arrive sooner) |
 | `MIDI_GLIDE_ADAPTIVE` | `1` | Never glide longer than the time since that CC's previous update |
+| `MIDI_ENABLED` | `1` | `0` = don't send MIDI (and skip the loopMIDI setup) |
 | `LOGLEVEL` | `INFO` | `DEBUG` logs every mapping and MIDI message |
+| **Video** | | |
+| `VIDEO_ENABLED` | `0` | `1` = render and stream the video layer |
+| `VIDEO_SOURCE` | `plasma` | Image file (absolute, or relative to the project), or `plasma` / `gradient` (generated live) |
+| `VIDEO_OUTPUT` | `srt://0.0.0.0:9000?mode=listener&latency=50000&pkt_size=1316` | Any ffmpeg output: `srt://…`, `udp://host:port?pkt_size=1316`, `rtmp://…`, or a file (`.ts`, `.mp4`, `.mkv`) |
+| `VIDEO_RENDERER` | `auto` | `auto` (GPU when a hardware OpenGL 3.3 driver exists, else CPU), `gpu`, `cpu` |
+| `VIDEO_SIZE` / `VIDEO_FPS` | GPU `1920x1080` / `60`, CPU `1280x720` / `30` | Output size and frame rate |
+| `VIDEO_ENCODER` | `auto` | First that works: `h264_nvenc`, `h264_amf`, `h264_qsv`, `h264_videotoolbox`, `libx264` |
+| `VIDEO_BITRATE` | from size × fps | e.g. `8M` |
+| **Lights** | | |
+| `LIGHTS_HOST` | empty (off) | IP or hostname of the Raspberry Pi (or a WLED controller) |
+| `LIGHTS_PORT` | `4048` | DDP port of the agent |
+| `LIGHTS_COUNT` | `60` | Number of LEDs on the strip |
+| `LIGHTS_FPS` | `60` | Frames sent per second (unchanged frames are skipped) |
+| `LIGHTS_MIRROR` | `1` | `fill` grows from the centre of the strip (`0`: from the start) |
+| `LIGHTS_FOLLOW_KEY` | `1` | The strip's colour follows the detected key (`lights.hue` is added to it) |
 
 ### Effects configs: `visual_effects_configs/<name>/`
 
@@ -93,19 +119,39 @@ The mapping rules are:
 - **Retriggering.** Retriggering an envelope restarts it. When two envelopes drive the same CC, the
   higher value wins.
 - **String values.** A string feature, such as `slow.detected_key`, maps to a fixed value per string.
+- **Video and light targets.** `effect=` and envelopes also accept `VIDEO.*` and `LIGHTS.*` targets
+  (`from src.outputs.targets import LIGHTS, VIDEO`), mixed freely with MoshPro effects. The mapped
+  0–127 value becomes 0–1 for that control, with the same glides and envelope timing as MIDI:
+
+  ```python
+  EffectMapping(min_value=0.1, max_value=0.9, effect=[WOBBLE[0], VIDEO.WOBBLE, LIGHTS.FILL])
+  EventEnvelope(event_type="beat", effect=LIGHTS.STROBE, midi_min=0, midi_max=90, duration_ms=100)
+  ```
+
+  Targets of a disabled output are simply ignored.
 
 Run with `EFFECTS_CONFIG=myConfig python main.py`. The legacy `TRIGGERS = [EventTrigger(...)]` format is
 still accepted when a file has no `MAPPINGS`.
 
-**Shipped `configA`.** All of its mappings are in `slow.py`. The audio ranges are calibrated on live
-values, and the example beat envelope is commented out.
+**Shipped `configA`.** MoshPro mappings are in `slow.py`, with audio ranges calibrated on live values.
+The video and light mappings use the responsive `fast`/`medium` features and beat/onset envelopes:
 
-| Effect (CC) | Driven by | Audio range → MIDI range |
-|---|---|---|
-| hue cycle amount (1) | `slow.overall_amplitude` | 0.40–0.85 → 64–127 |
-| wobble (5) | `slow.average_energy` | 0.05–0.35 → 20–89 |
-| posterize (16) | `slow.spectral_density_mid` | 0–0.20 → 0–127 |
-| grain (15) | `slow.spectral_density_high` | 0–0.03 → 0–70, randomness 0.02 |
+| Output | Effect | Driven by | Audio range → MIDI range |
+|---|---|---|---|
+| MoshPro | hue cycle amount (CC 1) | `slow.overall_amplitude` | 0.40–0.85 → 64–127 |
+| MoshPro | wobble (CC 5) | `slow.average_energy` | 0.05–0.35 → 20–89 |
+| MoshPro | posterize (CC 16) | `slow.spectral_density_mid` | 0–0.20 → 0–127 |
+| MoshPro | grain (CC 15) | `slow.spectral_density_high` | 0–0.03 → 0–70, randomness 0.02 |
+| Video | wobble / bulge | `medium.bass_energy` | 0.1–0.9 → 0–70 / 0.5–1 → 0–40 |
+| Video | hue amount (towards the key colour) | `medium.mid_energy` | 0.1–0.9 → 20–127 |
+| Video | grain / glow | `medium.high_energy` | 0.2–1 → 0–60 / 0.3–1 → 0–80 |
+| Video | speed | `slow.overall_amplitude` | 0.40–0.85 → 20–100 |
+| Video | flash | `fast.percussive_peak_strength` (kicks) | 0.3–1 → 0–35 |
+| Video | zoom punch / RGB shift | beat / onset envelopes | 0 → 40 in 160 ms / 0 → 60 in 120 ms |
+| Lights | fill (VU from the centre) | `medium.bass_energy` | 0.05–0.9 → 15–127 |
+| Lights | sparkle | `medium.high_energy` | 0.4–1 → 0–90 |
+| Lights | intensity | `slow.overall_amplitude` | 0.40–0.85 → 50–127 |
+| Lights | strobe | beat envelope | 0 → 90 in 100 ms |
 
 **Calibrating.** Pick ranges from the values your music actually produces, not from the nominal 0–1.
 Open `http://127.0.0.1:8768/features` while music plays, or run with `LOGLEVEL=DEBUG`. The spectral
@@ -128,6 +174,95 @@ TONALITIES = {
 ```
 
 Don't map another feature to CC 26, or it will fight the key hue.
+
+### Video and light controls
+
+All values are 0–1; the default applies until a mapping or envelope sets the control.
+
+| `VIDEO.*` | Default | Effect | | `LIGHTS.*` | Default | Effect |
+|---|---|---|---|---|---|---|
+| `BRIGHTNESS` | 1 | Overall brightness | | `INTENSITY` | 1 | Master brightness (gamma-corrected) |
+| `HUE_AMOUNT` | 0 | Hue rotation towards key colour + `HUE` | | `HUE` | 0 | Colour, added to the key's hue |
+| `HUE` | 0 | Extra hue rotation | | `SATURATION` | 1 | 0 = white, 1 = full colour |
+| `SATURATION` | 0.5 | 0 grey, 0.5 unchanged, 1 boosted | | `FILL` | 1 | Lit fraction (VU meter) |
+| `WOBBLE` / `MELT` | 0 | Wavy / dripping displacement | | `CHASE` | 0 | Moving wave, value = speed |
+| `SHAKE` / `ZOOM` / `BULGE` | 0 | Camera shake / zoom in / fish-eye | | `SPARKLE` | 0 | Random white sparkles |
+| `RGB_SHIFT` / `SLICES` / `GLITCH` | 0 | Channel split / shifted slices / blocks | | `STROBE` | 0 | Flash to white |
+| `POSTERIZE` / `SOLARIZE` / `BLEACH` | 0 | Colour levels / inversion / washed out | | | | |
+| `GLOW` / `GRAIN` / `FLASH` | 0 | Bloom / film grain / white flash | | | | |
+| `SPEED` | 0.3 | Animation speed of the source and of wobble/melt | | | | |
+
+---
+
+## Video output
+
+Set `VIDEO_ENABLED=1`. The video layer starts from `VIDEO_SOURCE`, which is an image file or a pattern
+generated live (`plasma`, `gradient`), applies the `VIDEO.*` effects at every frame, and encodes H.264
+with the fastest encoder that works on the machine. By default it streams over **SRT** on port 9000;
+SRT is reliable on a LAN or VPN, and the viewer connects to the app.
+
+**In OBS** (Windows or Linux): *Sources → + → Media Source*. Untick *Local File*, set *Input* to
+`srt://<app machine IP>:9000` (`127.0.0.1` on the same machine) and *Input Format* to `mpegts`. Untick
+*Restart playback when source becomes active*, and lower *Network Buffering* to 0–1 MB for low latency.
+
+**With ffmpeg / ffplay:**
+
+```bash
+ffplay -fflags nobuffer -flags low_delay "srt://192.168.1.20:9000"       # watch
+ffmpeg -i "srt://192.168.1.20:9000" -c copy recording.ts                 # record without re-encoding
+```
+
+One SRT viewer at a time: when it disconnects, the app waits for the next one. For several viewers,
+stream to a multicast address or to each viewer's address instead
+(`VIDEO_OUTPUT=udp://239.0.0.1:9000?pkt_size=1316`, read with `udp://@239.0.0.1:9000`), or push to an RTMP
+server (`rtmp://…`). A file path records instead of streaming.
+
+**Rendering.** `VIDEO_RENDERER=auto` uses the GPU (OpenGL 3.3 through `moderngl`, headless; EGL on
+Linux servers) when a hardware driver is present, and falls back to the CPU (numpy/OpenCV) when there is
+none or only a software driver. Both apply the same effects. Measured here (Radeon integrated GPU), with
+nine effects on:
+
+| Renderer | Size | Render time per frame |
+|---|---|---|
+| GPU | 1920×1080 | ~8 ms (60 fps) |
+| CPU | 1280×720 | ~30 ms (30 fps) |
+
+The encoder adds roughly 20–50 ms and SRT its `latency` setting (50 ms by default).
+
+---
+
+## LED lights (Raspberry Pi)
+
+The PC renders the strip and sends it to the Pi with **DDP** over UDP (port 4048), an open LED protocol
+also used by WLED, xLights and FPP. A small agent on the Pi (`pi_agent/led_agent.py`, standalone)
+drives the strip. Setting `LIGHTS_HOST` to a WLED controller's IP drives it directly, with no agent.
+
+**Wiring.** Connect the strip's DIN to **GPIO 18** (pin 12) through a 3.3 V → 5 V level shifter (or
+a ~330 Ω resistor on short runs), and power the strip from its own 5 V supply. The supply's ground must
+be connected to the Pi's ground. Never power the strip from the Pi's 5 V pin.
+
+**On the Pi:**
+
+```bash
+sudo pip3 install rpi_ws281x --break-system-packages
+sudo python3 led_agent.py --leds 120 --gpio 18 --order GRB --max-amps 4    # test run
+# Start at boot:
+sudo mkdir -p /opt/led-agent && sudo cp led_agent.py /opt/led-agent/
+sudo cp led-agent.service /etc/systemd/system/   # edit its ExecStart arguments first
+sudo systemctl enable --now led-agent
+```
+
+Agent options:
+- **`--leds`, `--gpio`, `--order`:** the LED count, data pin and colour order (`GRB` for WS2812, `GRBW`
+  for SK6812).
+- **`--brightness`:** a global cap (0–1).
+- **`--max-amps`:** scales frames down so the estimated current stays within your supply (~60 mA per
+  LED at full white).
+- **Blackout:** the strip goes dark after `--timeout` seconds without data, and when the agent stops.
+- **`--simulate`:** runs on any machine without LEDs or root, and logs what it would display.
+
+On the app side, set `LIGHTS_HOST=<pi IP>`, `LIGHTS_COUNT=<LEDs>`. The PC doesn't wait for the Pi: either
+can start first.
 
 ---
 
@@ -242,6 +377,10 @@ manager = RandomProgressiveEffectManager(PROGRESSIVE_EFFECTS, RANDOM_EFFECTS_TRI
 
 ```
 main.py                         entry point (AudioToMIDIApp)
+src/outputs/                    control bus + VIDEO / LIGHTS targets shared by the non-MIDI outputs
+src/video/                      video layer: GPU (moderngl) and CPU renderers, ffmpeg streaming
+src/lights/                     LED renderer + DDP sender
+pi_agent/                       Raspberry Pi agent (DDP -> WS2812) and its systemd unit
 src/app/                        start-up: .env, logging, loopMIDI, 1 ms Windows timer
 src/audio/                      WebSocketReceiver, AudioAnalysisStateMachine, TonalityMapper
 src/effects/                    available effects, MIDIMapper, envelope state manager
@@ -270,7 +409,15 @@ tests/                          pytest suite
   ignored.
 - **An effect barely moves**: its audio range is too wide for your music (see *Calibrating*).
 - **Effects jitter**: lower `randomness`, or raise `MIDI_GLIDE_MS` / `MIDI_GLIDE_MS_PER_UNIT`.
-- **Effects feel late**: see *Latency* below.
+- **Effects feel late**: see *Latency* above.
+- **OBS shows nothing**: OBS must connect after the app has started, because the SRT stream is
+  "listener" mode. Restart the Media Source if needed. Check with
+  `ffplay srt://127.0.0.1:9000`, and open UDP port 9000 in the app machine's firewall for remote viewers.
+- **Video renders on the CPU though there is a GPU**: the log line `Video: ... on CPU` gives the reason.
+  Install the GPU driver (on Linux, Mesa/EGL), or force `VIDEO_RENDERER=gpu` to see the error.
+- **LED strip stays dark**: run the agent in the foreground, where it logs "Receiving frames". Check that
+  UDP 4048 isn't blocked between the machines, and that `LIGHTS_COUNT` and `--order` match the strip. Wrong
+  colours usually mean the wrong `--order`.
 - **A config fails to load**: check the log for the tier file named in the error. The other tiers still load.
 
 ## Development
@@ -279,5 +426,10 @@ tests/                          pytest suite
 python -m pytest
 ```
 
-The tests cover the MIDI glides, envelope timing, tier processing, the WebSocket receiver against a local
-server, and the GUI's config-file editing.
+The tests cover:
+- the MIDI glides, envelope timing, tier processing, and the WebSocket receiver against a local server;
+- the control bus, both video renderers, and an encoded stream checked with ffprobe;
+- DDP and the LED renderer, plus the Pi agent in simulated mode;
+- the GUI's config-file editing.
+
+GPU tests are skipped on machines without a hardware OpenGL driver.

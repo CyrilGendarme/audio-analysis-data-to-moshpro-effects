@@ -1,4 +1,4 @@
-"""Main application: MoshPro audio analysis API -> MIDI effects."""
+"""Main application: audio analysis API -> MoshPro (MIDI), video stream and LED lights."""
 
 import asyncio
 import logging
@@ -15,6 +15,7 @@ from src.audio import AudioAnalysisStateMachine, WebSocketReceiver
 from src.config import ConfigLoader
 from src.effects import MIDIEffectStateManager, get_all_channel_code_pairs
 from src.midi import MIDIGenerator
+from src.outputs import ControlBus
 from src.types import AudioAnalysisFrame
 
 logger = logging.getLogger("main")
@@ -41,6 +42,9 @@ class AudioToMIDIApp:
         midi_glide_ms_per_unit: float = 2.0,
         midi_glide_adaptive: bool = True,
         show_dialogs: bool = True,
+        midi_enabled: bool = True,
+        video_options: Optional[dict] = None,
+        lights_options: Optional[dict] = None,
     ):
         """
         Initialize application.
@@ -55,6 +59,9 @@ class AudioToMIDIApp:
             midi_glide_ms_per_unit: Glide time per MIDI unit of change
             midi_glide_adaptive: Never glide longer than the CC's update interval
             show_dialogs: Ask (Tk dialog) whether to keep retrying when the API is unreachable
+            midi_enabled: Send MIDI to MoshPro
+            video_options: VideoOutput keyword arguments to enable the video stream (None = off)
+            lights_options: LightsOutput keyword arguments (host, pixel_count...) to enable the LEDs
         """
         self.effects_config = effects_config
         self.tonality_config = tonality_config
@@ -76,7 +83,20 @@ class AudioToMIDIApp:
         else:
             logger.info("CC glides disabled: values jump instantly")
 
-        self.effect_state_manager = MIDIEffectStateManager(self.midi_generator)
+        self.midi_enabled = midi_enabled
+        # Shared by the video and light outputs; same glide rules as MIDI CCs
+        self.control_bus = ControlBus(midi_glide_ms, midi_glide_ms_per_unit, midi_glide_adaptive)
+        self.video = self.lights = None
+        if video_options is not None:
+            from src.video import VideoOutput
+
+            self.video = VideoOutput(self.control_bus, **video_options)
+        if lights_options is not None:
+            from src.lights import LightsOutput
+
+            self.lights = LightsOutput(self.control_bus, **lights_options)
+
+        self.effect_state_manager = MIDIEffectStateManager(self.midi_generator, self.control_bus)
 
         logger.info(f"Loading effects config: {effects_config}")
         config_data = ConfigLoader.load_visual_effects_config(effects_config)
@@ -94,6 +114,7 @@ class AudioToMIDIApp:
             self.triggers_config,
             on_event_callback=self._on_midi_events,
             tonalities=self.custom_tonalities,
+            control_bus=self.control_bus,
         )
 
         self.receiver = WebSocketReceiver(
@@ -113,7 +134,7 @@ class AudioToMIDIApp:
     async def _on_frame_received(self, frame: AudioAnalysisFrame):
         """Callback when a frame is received from the API."""
         if self.state_machine.frames_processed == 0:
-            logger.info("Receiving analysis frames, sending MIDI")
+            logger.info("Receiving analysis frames")
         # fast.onset_detected/beat_detected are true for a single ~6ms hop, so pushed frames
         # usually miss them; the API's running counters catch every event in between.
         # (slow.onset_detected/beat_detected mean "any in the last ~2s" and are not events.)
@@ -170,13 +191,26 @@ class AudioToMIDIApp:
         """Start the application and run until stopped or the user gives up connecting."""
         self.is_running = True
         self._stopped = False
-        logger.info("Starting audio analysis to MIDI converter")
+        logger.info("Starting audio analysis -> effects")
 
-        if not self.connect_midi():
-            logger.error("Failed to connect to MIDI output")
-            return
+        if self.midi_enabled:
+            if self.connect_midi():
+                self._initialize_all_effects()
+            elif self.video is None and self.lights is None:
+                logger.error("Failed to connect to MIDI output")
+                return
+            else:
+                logger.warning("No MIDI output: continuing with video/lights only")
+        if self.video is not None:
+            # Renderer + ffmpeg start in their own thread; a failure is reported, not fatal
+            try:
+                await asyncio.to_thread(self.video.start)
+            except Exception as e:
+                logger.error(str(e))
+                self.video = None
+        if self.lights is not None:
+            await self.lights.start()
 
-        self._initialize_all_effects()
         await self.effect_state_manager.start()
         stats_task = asyncio.create_task(self._stats_loop(), name="stats")
         try:
@@ -236,11 +270,17 @@ class AudioToMIDIApp:
         while True:
             await asyncio.sleep(self.STATS_INTERVAL_S)
             rx = self.receiver
-            logger.info(
-                f"Stats: {rx.frames_processed} frames processed, {rx.frames_skipped} skipped (superseded), "
-                f"{self.state_machine.tier_evaluations} tier evaluations, "
-                f"{self.midi_generator.messages_sent} MIDI messages sent"
-            )
+            parts = [
+                f"{rx.frames_processed} frames processed, {rx.frames_skipped} skipped (superseded)",
+                f"{self.state_machine.tier_evaluations} tier evaluations",
+            ]
+            if self.midi_enabled:
+                parts.append(f"{self.midi_generator.messages_sent} MIDI messages")
+            if self.video is not None:
+                parts.append(self.video.stats())
+            if self.lights is not None:
+                parts.append(f"lights {self.lights.frames_sent} frames")
+            logger.info("Stats: " + ", ".join(parts))
 
     async def stop(self):
         """Stop the application (idempotent)."""
@@ -253,6 +293,10 @@ class AudioToMIDIApp:
         await self.effect_state_manager.stop()
         self.state_machine.reset()
         await self.midi_generator.aclose()
+        if self.lights is not None:
+            await self.lights.stop()
+        if self.video is not None:
+            await asyncio.to_thread(self.video.stop)
 
     def get_status(self) -> dict:
         return {
@@ -270,7 +314,8 @@ class AudioToMIDIApp:
 async def main():
     """Main entry point."""
     config = get_app_config()
-    ensure_loop_midi_setup()
+    if config["midi_enabled"]:
+        ensure_loop_midi_setup()
     if enable_high_resolution_timer():
         logger.debug("1 ms system timer enabled")
 
@@ -283,6 +328,9 @@ async def main():
         midi_glide_ms=config["midi_glide_ms"],
         midi_glide_ms_per_unit=config["midi_glide_ms_per_unit"],
         midi_glide_adaptive=config["midi_glide_adaptive"],
+        midi_enabled=config["midi_enabled"],
+        video_options=config["video"],
+        lights_options=config["lights"],
     )
 
     logger.info(f"Available effects configs: {ConfigLoader.list_visual_effects_configs()}")
