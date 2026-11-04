@@ -26,7 +26,8 @@ three outputs at once from the same features (energy, spectral bands, onsets, be
    pip install -r requirements.txt
    ```
 2. **Start the analysis app** (`moshpro-spout-obs-glue-script`) so its API listens on `127.0.0.1:8768`.
-3. **Run** `python main.py`, or the *Python: Normal Run* launch config in VS Code.
+3. **Run** `python launcher.py` (a window to pick the scenario and start/stop, see below), or
+   `python main.py` / the *Python: Normal Run* launch config to run with the `.env` settings.
    On start-up the app runs `ensure_loop_midi_setup.bat`, which launches loopMIDI if needed and registers
    the **`Audio Analysis To Moshpro`** port. It then sets every known effect CC to 0 and starts listening.
 4. **In MoshPro**, select `Audio Analysis To Moshpro` as MIDI input and bind effect parameters to the CCs
@@ -352,6 +353,7 @@ over a ~2 s window: good for slow drifts, but they will always lag behind the be
 
 | Command | What it does |
 |---|---|
+| `python launcher.py` | **Launcher**: pick a scenario (MoshPro only, MoshPro + video, video + lights, everything, or custom), the effects config, the video source / renderer / destination and the Pi's address, then Start/Stop. It shows the live log, whether the analysis app is reachable, the address OBS should use, and a *Preview* button (ffplay). *Simulate the Pi on this PC* runs the LED agent locally without hardware. Choices are remembered in `.launcher.json`. Stop shuts the app down cleanly (MIDI reset, LED blackout). |
 | `python effects_config_gui_launcher.py` | **Effects Config GUI**: pick or create a config, add or remove mappings (Mappings tab) and envelopes (Envelopes tab), and export a MoshPro preset (Export tab). The preset is a `.pmpreset` written to `%APPDATA%\Mosh-Pro\Presets\Special Configs\`, with each effect's MIDI modulator bound to the port. The GUI edits the tier files in place and refuses to write invalid Python. |
 | `python gui_helper.py` | **MIDI Helper GUI**: pick an effect and send a CC or note by hand. Useful for MIDI-learn in MoshPro and for checking the port. |
 | `python example_midi_smoothing.py` | Demo of CC glides with different glide settings |
@@ -410,6 +412,11 @@ tests/                          pytest suite
 - **An effect barely moves**: its audio range is too wide for your music (see *Calibrating*).
 - **Effects jitter**: lower `randomness`, or raise `MIDI_GLIDE_MS` / `MIDI_GLIDE_MS_PER_UNIT`.
 - **Effects feel late**: see *Latency* above.
+- **Windows asks whether ffmpeg may use the network**: the SRT stream listens on all interfaces. Allow
+  *private networks* if OBS runs on another machine; viewers on the same PC work either way.
+- **"the port is already used by another program"**: another program holds the video port. Choose
+  another port in the launcher or `VIDEO_OUTPUT`. ffmpeg now always exits with the app, but one left over
+  from an older version may have to be ended in Task Manager.
 - **OBS shows nothing**: OBS must connect after the app has started, because the SRT stream is
   "listener" mode. Restart the Media Source if needed. Check with
   `ffplay srt://127.0.0.1:9000`, and open UDP port 9000 in the app machine's firewall for remote viewers.

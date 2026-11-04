@@ -9,12 +9,15 @@ settings: no B-frames, one keyframe per second, zero-latency tuning.
 """
 
 import logging
+import re
 import shutil
 import subprocess
 import threading
 import time
 from functools import lru_cache
-from typing import List, Optional
+from typing import Dict, List, Optional
+
+from ..app.child_process import bind_to_this_process, child_popen_kwargs
 
 logger = logging.getLogger(__name__)
 
@@ -103,30 +106,50 @@ class FFmpegStream:
         self._lock = threading.Lock()
         self._next_start = 0.0
         self._closed = False
+        self._writing = False
+        self._started_at = 0.0
+        self._retry_s = 1.0
+        self._logged: Dict[str, float] = {}  # message -> last time logged (dedupe across restarts)
         self.restarts = 0
         self.frames_written = 0
 
     def _start(self):
         self._proc = subprocess.Popen(
             self.command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-            bufsize=0,
+            bufsize=0, **child_popen_kwargs(),
         )
+        bind_to_this_process(self._proc)  # A crashed/killed app must not leave ffmpeg holding the port
+        self._started_at = time.monotonic()
         threading.Thread(target=self._log_stderr, args=(self._proc,), daemon=True).start()
 
-    @staticmethod
-    def _log_stderr(proc):
+    def _log_once(self, level, message: str, every_s: float = 30.0):
+        """Log ``message`` at most once per ``every_s`` (ffmpeg repeats itself on each restart)."""
+        key = re.sub(r"@ [0-9a-fA-Fx]+", "", message)
+        now = time.monotonic()
+        if now - self._logged.get(key, -1e9) >= every_s:
+            self._logged[key] = now
+            logger.log(level, message)
+
+    def _log_stderr(self, proc):
         disconnected = False
         for line in iter(proc.stderr.readline, b""):
             text = line.decode(errors="replace").strip()
             if not text:
                 continue
+            if "-10048" in text or "Address already in use" in text or "address already in use" in text:
+                self._log_once(logging.ERROR, f"Video: cannot open {self.url}: the port is already used by another "
+                               f"program (or a leftover ffmpeg). Pick another port or close that program.")
+                continue
+            if any(s in text for s in ("Error opening output", "Error opening output file")):
+                continue  # Summarised by the line above or the next one
             if any(s in text for s in ("I/O error", "Connection", "Broken pipe", "Error muxing", "Error writing trailer", "Error closing")):
-                # A viewer left (SRT) or the destination went away: ffmpeg is restarted
-                if not disconnected:
-                    logger.info("Video: viewer disconnected, waiting for the next one")
+                # A viewer left (SRT) or the destination went away: ffmpeg is restarted.
+                # (Right after start it's a failure to open, reported separately.)
+                if not disconnected and time.monotonic() - self._started_at >= 2.0:
+                    self._log_once(logging.INFO, "Video: viewer disconnected, waiting for the next one", 5.0)
                 disconnected = True
                 continue
-            logger.warning(f"ffmpeg: {text}")
+            self._log_once(logging.WARNING, f"ffmpeg: {text}")
 
     def write(self, frame: bytes) -> bool:
         """Write one frame; False if it was dropped (ffmpeg (re)starting, or closed)."""
@@ -134,22 +157,27 @@ class FFmpegStream:
             if self._closed:
                 return False  # Never restart after close() (it would overwrite a file output)
             if self._proc is None or self._proc.poll() is not None:
+                now = time.monotonic()
                 if self._proc is not None:
                     self.restarts += 1
-                    logger.info(f"ffmpeg exited ({self._proc.returncode}), restarting")
+                    # Failing right away (port busy, bad URL): back off up to 5 s; else retry after 1 s
+                    self._retry_s = min(self._retry_s * 2, 5.0) if now - self._started_at < 2.0 else 1.0
+                    self._next_start = now + self._retry_s
+                    self._log_once(logging.DEBUG, f"ffmpeg exited ({self._proc.returncode}), restarting", 0)
                     self._proc = None
-                now = time.monotonic()
                 if now < self._next_start:
                     return False
-                self._next_start = now + 1.0  # At most one restart per second
                 self._start()
             proc = self._proc
+        self._writing = True
         try:
             proc.stdin.write(frame)  # Blocks while an SRT listener waits for its viewer
             self.frames_written += 1
             return True
         except (BrokenPipeError, OSError, ValueError):
             return False
+        finally:
+            self._writing = False
 
     def close(self):
         with self._lock:
@@ -157,6 +185,10 @@ class FFmpegStream:
             proc, self._proc = self._proc, None
         if proc is None:
             return
+        if self._writing:
+            # Another thread is stuck writing (SRT listener with no viewer). Closing the pipe
+            # would wait for that write on Windows, so end ffmpeg first: the write then fails.
+            proc.kill()
         try:
             proc.stdin.close()
         except OSError:

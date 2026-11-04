@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import os
 from typing import Optional
 
 from src.app import (
@@ -311,8 +312,23 @@ class AudioToMIDIApp:
         return self.midi_generator.list_outputs()
 
 
+async def _stop_when_file_appears(path: str, task: asyncio.Task):
+    """Graceful stop for a parent process (launcher.py): when ``path`` exists, cancel the
+    app, which then runs its normal shutdown (MIDI reset, LED blackout, ffmpeg closed).
+
+    A file rather than stdin: on Windows a thread blocked reading a pipe stalls other
+    I/O on it (starting subprocesses that inherit it), which froze the start-up.
+    """
+    while not os.path.exists(path):
+        await asyncio.sleep(0.25)
+    task.cancel()
+
+
 async def main():
     """Main entry point."""
+    stop_file = os.getenv("STOP_FILE")
+    if stop_file:
+        asyncio.create_task(_stop_when_file_appears(stop_file, asyncio.current_task()), name="stop-file")
     config = get_app_config()
     if config["midi_enabled"]:
         ensure_loop_midi_setup()
@@ -348,5 +364,5 @@ if __name__ == "__main__":
     configure_logging()
     try:
         asyncio.run(main())
-    except KeyboardInterrupt:
-        logger.info("Interrupted by user")
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        logger.info("Stopped")

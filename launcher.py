@@ -1,0 +1,485 @@
+"""
+Launcher: pick a scenario / outputs, then start and stop the app with one click.
+
+    python launcher.py
+
+Runs main.py as a child process with the chosen settings (environment variables,
+see README), shows its log, and remembers your choices in .launcher.json.
+"""
+
+import json
+import os
+import queue
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import uuid
+import tkinter as tk
+import urllib.request
+from pathlib import Path
+from tkinter import filedialog, messagebox, ttk
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT))
+from src.app.child_process import bind_to_this_process, child_popen_kwargs  # noqa: E402
+SETTINGS_FILE = ROOT / ".launcher.json"
+NO_WINDOW = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+
+SCENARIOS = {
+    "MoshPro only": (True, False, False),
+    "MoshPro + video stream": (True, True, False),
+    "Video + lights (no MoshPro)": (False, True, True),
+    "Everything": (True, True, True),
+}
+CUSTOM = "Custom"
+
+DESTINATIONS = {
+    "SRT: OBS/ffmpeg connect to this PC (port)": "srt",
+    "UDP: send to an address (host:port)": "udp",
+    "Record to a file": "file",
+    "Custom ffmpeg URL": "url",
+}
+
+DEFAULTS = {
+    "scenario": "MoshPro only", "midi": True, "video": False, "lights": False,
+    "effects_config": "configA", "tonality_config": "config_1",
+    "api_host": "127.0.0.1", "api_port": "8768",
+    "video_source": "plasma", "video_image": "", "video_renderer": "auto", "video_size": "auto",
+    "video_fps": "auto", "video_destination": "SRT: OBS/ffmpeg connect to this PC (port)",
+    "video_target": "9000",
+    "lights_host": "", "lights_count": "60", "lights_simulate": False,
+}
+
+
+def list_dirs(path: Path):
+    return sorted(d.name for d in path.iterdir() if d.is_dir() and not d.name.startswith(("_", "."))) if path.exists() else []
+
+
+def list_py(path: Path):
+    return sorted(f.stem for f in path.glob("*.py") if not f.name.startswith("_")) if path.exists() else []
+
+
+def local_ip() -> str:
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("10.255.255.255", 1))  # No packet is sent; picks the LAN interface
+            return s.getsockname()[0]
+    except OSError:
+        return "127.0.0.1"
+
+
+class Launcher:
+    def __init__(self, root: tk.Tk):
+        self.root = root
+        root.title("Audio Analysis → Effects")
+        root.minsize(760, 640)
+        self.proc = None
+        self.agent = None
+        self.stop_file = str(Path(tempfile.gettempdir()) / f"audio-effects-stop-{uuid.uuid4().hex}")
+        self.log_queue = queue.Queue()
+        self.vars = {}
+        settings = {**DEFAULTS, **self._load_settings()}
+        for key, value in settings.items():
+            self.vars[key] = (tk.BooleanVar if isinstance(DEFAULTS.get(key), bool) else tk.StringVar)(value=value)
+        self._applying_scenario = False
+        self._build()
+        self._on_scenario()
+        self._refresh_visibility()
+        self.root.after(100, self._drain_log)
+        self.root.after(500, self._check_api)
+        root.protocol("WM_DELETE_WINDOW", self._on_close)
+
+    # ------------------------------------------------------------------ UI
+
+    def _build(self):
+        pad = {"padx": 8, "pady": 4}
+        main = ttk.Frame(self.root, padding=10)
+        main.pack(fill="both", expand=True)
+
+        # Scenario
+        box = ttk.LabelFrame(main, text="Scenario")
+        box.pack(fill="x", **pad)
+        row = ttk.Frame(box)
+        row.pack(fill="x", padx=6, pady=4)
+        for name in list(SCENARIOS) + [CUSTOM]:
+            ttk.Radiobutton(row, text=name, value=name, variable=self.vars["scenario"],
+                            command=self._on_scenario).pack(side="left", padx=4)
+        row = ttk.Frame(box)
+        row.pack(fill="x", padx=6, pady=(0, 6))
+        for key, label in (("midi", "MoshPro (MIDI)"), ("video", "Video stream"), ("lights", "LED lights")):
+            ttk.Checkbutton(row, text=label, variable=self.vars[key], command=self._on_output_toggle).pack(side="left", padx=6)
+
+        # General
+        box = ttk.LabelFrame(main, text="Mappings & analysis app")
+        box.pack(fill="x", **pad)
+        grid = ttk.Frame(box)
+        grid.pack(fill="x", padx=6, pady=4)
+        self._combo(grid, 0, "Effects config", "effects_config", list_dirs(ROOT / "visual_effects_configs"))
+        self._combo(grid, 1, "Tonality config", "tonality_config", list_py(ROOT / "tonality_configs"))
+        ttk.Label(grid, text="Analysis API").grid(row=2, column=0, sticky="w")
+        api = ttk.Frame(grid)
+        api.grid(row=2, column=1, sticky="w")
+        ttk.Entry(api, textvariable=self.vars["api_host"], width=16).pack(side="left")
+        ttk.Label(api, text=":").pack(side="left")
+        ttk.Entry(api, textvariable=self.vars["api_port"], width=6).pack(side="left")
+        self.api_status = ttk.Label(api, text="●  checking…", foreground="gray")
+        self.api_status.pack(side="left", padx=10)
+
+        # Video
+        self.video_box = box = ttk.LabelFrame(main, text="Video stream")
+        grid = ttk.Frame(box)
+        grid.pack(fill="x", padx=6, pady=4)
+        ttk.Label(grid, text="Source").grid(row=0, column=0, sticky="w")
+        src = ttk.Frame(grid)
+        src.grid(row=0, column=1, sticky="w")
+        ttk.Combobox(src, textvariable=self.vars["video_source"], values=["plasma", "gradient", "image"],
+                     state="readonly", width=10).pack(side="left")
+        ttk.Entry(src, textvariable=self.vars["video_image"], width=38).pack(side="left", padx=4)
+        ttk.Button(src, text="Browse…", command=self._pick_image).pack(side="left")
+        self._combo(grid, 1, "Renderer", "video_renderer", ["auto", "gpu", "cpu"], width=10)
+        sizes = ttk.Frame(grid)
+        ttk.Label(grid, text="Size / fps").grid(row=2, column=0, sticky="w")
+        sizes.grid(row=2, column=1, sticky="w")
+        ttk.Combobox(sizes, textvariable=self.vars["video_size"], width=11,
+                     values=["auto", "1280x720", "1920x1080", "2560x1440", "3840x2160"]).pack(side="left")
+        ttk.Combobox(sizes, textvariable=self.vars["video_fps"], width=6, values=["auto", "30", "50", "60"]).pack(side="left", padx=4)
+        ttk.Label(sizes, text="(auto: GPU 1080p60, CPU 720p30)", foreground="gray").pack(side="left", padx=6)
+        ttk.Label(grid, text="Destination").grid(row=3, column=0, sticky="w")
+        dest = ttk.Frame(grid)
+        dest.grid(row=3, column=1, sticky="w")
+        ttk.Combobox(dest, textvariable=self.vars["video_destination"], values=list(DESTINATIONS),
+                     state="readonly", width=40).pack(side="left")
+        ttk.Entry(dest, textvariable=self.vars["video_target"], width=26).pack(side="left", padx=4)
+        ttk.Button(dest, text="…", width=3, command=self._pick_record_file).pack(side="left")
+        self.video_hint = ttk.Label(grid, text="", foreground="#2a6")
+        self.video_hint.grid(row=4, column=1, sticky="w")
+        for key in ("video_destination", "video_target"):
+            self.vars[key].trace_add("write", lambda *_: self._update_hint())
+
+        # Lights
+        self.lights_box = box = ttk.LabelFrame(main, text="LED lights (Raspberry Pi)")
+        grid = ttk.Frame(box)
+        grid.pack(fill="x", padx=6, pady=4)
+        ttk.Label(grid, text="Pi address").grid(row=0, column=0, sticky="w")
+        ttk.Entry(grid, textvariable=self.vars["lights_host"], width=18).grid(row=0, column=1, sticky="w")
+        ttk.Label(grid, text="LEDs").grid(row=0, column=2, sticky="w", padx=(12, 4))
+        ttk.Spinbox(grid, textvariable=self.vars["lights_count"], from_=1, to=2000, width=6).grid(row=0, column=3, sticky="w")
+        ttk.Checkbutton(grid, text="Simulate the Pi on this PC (no hardware)",
+                        variable=self.vars["lights_simulate"]).grid(row=0, column=4, sticky="w", padx=12)
+
+        # Buttons
+        self.buttons = row = ttk.Frame(main)
+        self.start_btn = ttk.Button(row, text="▶  Start", command=self.start)
+        self.start_btn.pack(side="left")
+        self.stop_btn = ttk.Button(row, text="■  Stop", command=self.stop, state="disabled")
+        self.stop_btn.pack(side="left", padx=6)
+        self.preview_btn = ttk.Button(row, text="Preview video", command=self.preview)
+        self.preview_btn.pack(side="left", padx=6)
+        self.status = ttk.Label(row, text="Stopped", foreground="gray")
+        self.status.pack(side="right")
+
+        # Log
+        self.log_frame = frame = ttk.Frame(main)
+        self.log = tk.Text(frame, height=14, wrap="none", font=("Consolas", 9), state="disabled",
+                           background="#111", foreground="#ddd")
+        scroll = ttk.Scrollbar(frame, command=self.log.yview)
+        self.log.configure(yscrollcommand=scroll.set)
+        self.log.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+        self.log.tag_configure("error", foreground="#f66")
+        self.log.tag_configure("warning", foreground="#fb3")
+        self.log.tag_configure("pi", foreground="#6cf")
+        self.log.tag_configure("info", foreground="#8d8")
+
+    def _combo(self, parent, row, label, key, values, width=20):
+        ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w")
+        ttk.Combobox(parent, textvariable=self.vars[key], values=values, width=width).grid(row=row, column=1, sticky="w")
+
+    def _refresh_visibility(self):
+        pad = {"padx": 8, "pady": 4}
+        for box in (self.video_box, self.lights_box, self.buttons, self.log_frame):
+            box.pack_forget()
+        if self.vars["video"].get():
+            self.video_box.pack(fill="x", **pad)
+        if self.vars["lights"].get():
+            self.lights_box.pack(fill="x", **pad)
+        self.buttons.pack(fill="x", padx=8, pady=8)
+        self.log_frame.pack(fill="both", expand=True, padx=8, pady=4)
+        self.preview_btn.configure(state="normal" if self.vars["video"].get() else "disabled")
+        self._update_hint()
+
+    def _on_scenario(self):
+        name = self.vars["scenario"].get()
+        if name in SCENARIOS:
+            self._applying_scenario = True
+            for key, value in zip(("midi", "video", "lights"), SCENARIOS[name]):
+                self.vars[key].set(value)
+            self._applying_scenario = False
+        self._refresh_visibility()
+
+    def _on_output_toggle(self):
+        current = tuple(self.vars[k].get() for k in ("midi", "video", "lights"))
+        match = next((n for n, combo in SCENARIOS.items() if combo == current), CUSTOM)
+        self.vars["scenario"].set(match)
+        self._refresh_visibility()
+
+    def _pick_image(self):
+        path = filedialog.askopenfilename(title="Base image", filetypes=[
+            ("Images", "*.png *.jpg *.jpeg *.bmp *.webp *.tif *.tiff"), ("All files", "*.*")])
+        if path:
+            self.vars["video_image"].set(path)
+            self.vars["video_source"].set("image")
+
+    def _pick_record_file(self):
+        if DESTINATIONS[self.vars["video_destination"].get()] == "file":
+            path = filedialog.asksaveasfilename(title="Record to", defaultextension=".ts",
+                                                filetypes=[("MPEG-TS", "*.ts"), ("MP4", "*.mp4"), ("MKV", "*.mkv")])
+            if path:
+                self.vars["video_target"].set(path)
+
+    def _update_hint(self):
+        try:
+            url = self._video_url()
+        except ValueError as e:
+            self.video_hint.configure(text=str(e), foreground="#d33")
+            return
+        mode = DESTINATIONS[self.vars["video_destination"].get()]
+        if mode == "srt":
+            port = self.vars["video_target"].get().strip() or "9000"
+            text = f"OBS Media Source / ffplay: srt://127.0.0.1:{port}  (other machines: srt://{local_ip()}:{port})"
+        elif mode == "udp":
+            text = f"Viewer reads: udp://@:{url.split(':')[-1].split('?')[0]}"
+        else:
+            text = f"→ {url}"
+        self.video_hint.configure(text=text, foreground="#2a6")
+
+    # ------------------------------------------------------------------ settings → environment
+
+    def _video_url(self) -> str:
+        mode = DESTINATIONS[self.vars["video_destination"].get()]
+        target = self.vars["video_target"].get().strip()
+        if mode == "srt":
+            port = target or "9000"
+            if not port.isdigit():
+                raise ValueError("SRT: enter a port number, e.g. 9000")
+            return f"srt://0.0.0.0:{port}?mode=listener&latency=50000&pkt_size=1316"
+        if mode == "udp":
+            if ":" not in target:
+                raise ValueError("UDP: enter host:port, e.g. 192.168.1.30:9000")
+            return f"udp://{target}?pkt_size=1316"
+        if mode == "file":
+            if not target:
+                raise ValueError("Choose a file to record to (… button)")
+            return target
+        if not target:
+            raise ValueError("Enter an ffmpeg output URL")
+        return target
+
+    def _environment(self) -> dict:
+        v = {k: var.get() for k, var in self.vars.items()}
+        if not (v["midi"] or v["video"] or v["lights"]):
+            raise ValueError("Pick at least one output")
+        env = dict(os.environ, PYTHONUNBUFFERED="1", STOP_FILE=self.stop_file,
+                   EFFECTS_CONFIG=v["effects_config"], TONALITY_CONFIG=v["tonality_config"],
+                   MOSHPRO_API_HOST=v["api_host"], MOSHPRO_API_PORT=v["api_port"],
+                   MIDI_ENABLED="1" if v["midi"] else "0",
+                   VIDEO_ENABLED="1" if v["video"] else "0",
+                   LIGHTS_HOST="")
+        for key in ("VIDEO_SIZE", "VIDEO_FPS"):
+            env.pop(key, None)
+        if v["video"]:
+            if v["video_source"] == "image":
+                if not v["video_image"] or not Path(v["video_image"]).exists():
+                    raise ValueError("Choose an image file for the video source")
+                env["VIDEO_SOURCE"] = v["video_image"]
+            else:
+                env["VIDEO_SOURCE"] = v["video_source"]
+            env["VIDEO_RENDERER"] = v["video_renderer"]
+            env["VIDEO_OUTPUT"] = self._video_url()
+            if v["video_size"] not in ("", "auto"):
+                env["VIDEO_SIZE"] = v["video_size"]
+            if v["video_fps"] not in ("", "auto"):
+                env["VIDEO_FPS"] = v["video_fps"]
+        if v["lights"]:
+            host = "127.0.0.1" if v["lights_simulate"] else v["lights_host"].strip()
+            if not host:
+                raise ValueError("Enter the Raspberry Pi's address (or tick Simulate)")
+            env.update(LIGHTS_HOST=host, LIGHTS_COUNT=v["lights_count"])
+        return env
+
+    # ------------------------------------------------------------------ processes
+
+    def start(self):
+        if self.proc is not None:
+            return
+        try:
+            env = self._environment()
+        except ValueError as e:
+            messagebox.showwarning("Check the settings", str(e))
+            return
+        self._save_settings()
+        self._clear_log()
+        self._remove_stop_file()
+        if self.vars["lights"].get() and self.vars["lights_simulate"].get():
+            self.agent = self._spawn(
+                [sys.executable, str(ROOT / "pi_agent" / "led_agent.py"), "--simulate", "--bind", "127.0.0.1",
+                 "--leds", self.vars["lights_count"].get()], "pi", dict(os.environ, PYTHONUNBUFFERED="1"))
+        self.proc = self._spawn([sys.executable, str(ROOT / "main.py")], "app", env)
+        self.start_btn.configure(state="disabled")
+        self.stop_btn.configure(state="normal")
+        self.status.configure(text="Running", foreground="#2a6")
+
+    def _spawn(self, cmd, tag, env):
+        proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
+                                bufsize=1, creationflags=NO_WINDOW, **child_popen_kwargs())
+        bind_to_this_process(proc)  # Closing/crashing the launcher never leaves the app running
+        threading.Thread(target=self._read_output, args=(proc, tag), daemon=True).start()
+        return proc
+
+    def _read_output(self, proc, tag):
+        for line in proc.stdout:
+            self.log_queue.put((tag, line.rstrip()))
+        self.log_queue.put((tag, None))  # Exited
+
+    def stop(self):
+        """Graceful stop: the stop file makes main.py shut down cleanly; kill after 8 s."""
+        proc = self.proc
+        if proc is not None and proc.poll() is None:
+            self.status.configure(text="Stopping…", foreground="#c80")
+            Path(self.stop_file).touch()
+            self.root.after(8000, lambda: proc.poll() is None and proc.kill())
+        if self.agent is not None and self.agent.poll() is None:
+            self.root.after(1500, self.agent.terminate)  # Lets the blackout frame arrive first
+
+    def preview(self):
+        ffplay = shutil.which("ffplay")
+        if not ffplay:
+            messagebox.showinfo("Preview", "ffplay (part of ffmpeg) was not found on PATH.")
+            return
+        try:
+            url = self._video_url()
+        except ValueError as e:
+            messagebox.showwarning("Preview", str(e))
+            return
+        mode = DESTINATIONS[self.vars["video_destination"].get()]
+        if mode == "srt":
+            url = url.replace("0.0.0.0", "127.0.0.1").replace("mode=listener", "mode=caller")
+        elif mode == "udp":
+            url = "udp://@:" + url.split(":")[-1].split("?")[0]
+        subprocess.Popen([ffplay, "-hide_banner", "-loglevel", "error", "-fflags", "nobuffer", "-flags", "low_delay",
+                          "-window_title", "Video preview", url], creationflags=NO_WINDOW)
+
+    # ------------------------------------------------------------------ log / status
+
+    def _drain_log(self):
+        try:
+            while True:
+                tag, line = self.log_queue.get_nowait()
+                if line is None:
+                    if tag == "app":
+                        self._on_app_exit()
+                    continue
+                self._append(f"[pi] {line}" if tag == "pi" else line, tag)
+        except queue.Empty:
+            pass
+        self.root.after(100, self._drain_log)
+
+    def _append(self, line, tag):
+        style = "pi" if tag == "pi" else (
+            "error" if (" ERROR " in line or "Traceback" in line) else
+            "warning" if " WARNING " in line else
+            "info" if ("Receiving" in line or "Video:" in line or "Lights:" in line or "Stats:" in line) else "")
+        self.log.configure(state="normal")
+        self.log.insert("end", line + "\n", style)
+        if int(self.log.index("end-1c").split(".")[0]) > 3000:
+            self.log.delete("1.0", "500.0")
+        self.log.see("end")
+        self.log.configure(state="disabled")
+
+    def _clear_log(self):
+        self.log.configure(state="normal")
+        self.log.delete("1.0", "end")
+        self.log.configure(state="disabled")
+
+    def _remove_stop_file(self):
+        try:
+            os.remove(self.stop_file)
+        except OSError:
+            pass
+
+    def _on_app_exit(self):
+        code = self.proc.poll() if self.proc else None
+        self.proc = None
+        self._remove_stop_file()
+        if self.agent is not None and self.agent.poll() is None:
+            self.agent.terminate()
+        self.agent = None
+        self.start_btn.configure(state="normal")
+        self.stop_btn.configure(state="disabled")
+        self.status.configure(text=f"Stopped (exit {code})" if code else "Stopped", foreground="gray")
+
+    def _check_api(self):
+        """Probe /health in a thread; Tk widgets are only touched here, on the Tk thread."""
+        result = getattr(self, "_api_ok", None)
+        if result is not None:
+            self.api_status.configure(
+                text="●  analysis app reachable" if result else "●  analysis app not running",
+                foreground="#2a6" if result else "#d33")
+        host, port = self.vars["api_host"].get(), self.vars["api_port"].get()
+
+        def probe():
+            try:
+                with urllib.request.urlopen(f"http://{host}:{port}/health", timeout=1) as r:
+                    self._api_ok = r.status == 200
+            except Exception:
+                self._api_ok = False
+
+        threading.Thread(target=probe, daemon=True).start()
+        self.root.after(1500, self._check_api)
+
+    # ------------------------------------------------------------------ persistence
+
+    def _load_settings(self) -> dict:
+        try:
+            return json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+
+    def _save_settings(self):
+        try:
+            SETTINGS_FILE.write_text(json.dumps({k: v.get() for k, v in self.vars.items()}, indent=2), encoding="utf-8")
+        except OSError:
+            pass
+
+    def _on_close(self):
+        self._save_settings()
+        if self.proc is not None and self.proc.poll() is None:
+            if not messagebox.askyesno("Quit", "The app is running. Stop it and quit?"):
+                return
+            self.stop()
+            try:
+                self.proc.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+        if self.agent is not None and self.agent.poll() is None:
+            self.agent.terminate()
+        self._remove_stop_file()
+        self.root.destroy()
+
+
+def main():
+    root = tk.Tk()
+    try:
+        ttk.Style().theme_use("vista" if sys.platform == "win32" else "clam")
+    except tk.TclError:
+        pass
+    Launcher(root)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()
