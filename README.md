@@ -63,7 +63,9 @@ Set them in the shell or in a `.env` file at the project root (see `.env.example
 | **Video** | | |
 | `VIDEO_ENABLED` | `0` | `1` = render and stream the video layer |
 | `VIDEO_SOURCE` | `plasma` | Image file (absolute, or relative to the project), or `plasma` / `gradient` (generated live) |
-| `VIDEO_OUTPUT` | `srt://0.0.0.0:9000?mode=listener&latency=50000&pkt_size=1316` | Any ffmpeg output: `srt://…`, `udp://host:port?pkt_size=1316`, `rtmp://…`, or a file (`.ts`, `.mp4`, `.mkv`) |
+| `VIDEO_OUTPUT` | `srt://0.0.0.0:9000?mode=listener&latency=50000&pkt_size=1316` | Any ffmpeg output: `srt://…`, `udp://host:port?pkt_size=1316`, `rtmp://…`, a file (`.ts`, `.mp4`, `.mkv`), or `none` (screen only) |
+| `VIDEO_DISPLAY` | empty (off) | Show the video on a screen: `window` (preview window) or a monitor number, `1` = main screen, `2`, `3`… = HDMI / USB-C / projector screens |
+| `VIDEO_DISPLAY_FULLSCREEN` | `1` for a monitor, `0` for `window` | Start fullscreen |
 | `VIDEO_RENDERER` | `auto` | `auto` (GPU when a hardware OpenGL 3.3 driver exists, else CPU), `gpu`, `cpu` |
 | `VIDEO_SIZE` / `VIDEO_FPS` | GPU `1920x1080` / `60`, CPU `1280x720` / `30` | Output size and frame rate |
 | `VIDEO_ENCODER` | `auto` | First that works: `h264_nvenc`, `h264_amf`, `h264_qsv`, `h264_videotoolbox`, `libx264` |
@@ -217,6 +219,17 @@ One SRT viewer at a time: when it disconnects, the app waits for the next one. F
 stream to a multicast address or to each viewer's address instead
 (`VIDEO_OUTPUT=udp://239.0.0.1:9000?pkt_size=1316`, read with `udp://@239.0.0.1:9000`), or push to an RTMP
 server (`rtmp://…`). A file path records instead of streaming.
+
+**On a screen (HDMI, USB-C, projector).** `VIDEO_DISPLAY=2` shows the video fullscreen on the second
+monitor: whatever the laptop drives over HDMI, DisplayPort/USB-C or a USB display adapter. It is
+scaled to the screen with the aspect ratio kept, above the taskbar, with no mouse cursor.
+`VIDEO_DISPLAY=window` opens a preview window instead. In the launcher, *Show on screen* lists the
+connected screens; press ↻ after plugging one in. The stream and the screen can run together or alone
+(`VIDEO_OUTPUT=none`), and neither slows the other down. In the video window, **F** / **F11** or a
+double-click toggles fullscreen and **Esc** returns to a window.
+
+On Windows, set the projector to *Extend* (Win + P), not *Duplicate*: with *Duplicate* it shows the same
+image as the laptop and doesn't appear as a separate display.
 
 **Rendering.** `VIDEO_RENDERER=auto` uses the GPU (OpenGL 3.3 through `moderngl`, headless; EGL on
 Linux servers) when a hardware driver is present, and falls back to the CPU (numpy/OpenCV) when there is

@@ -46,10 +46,39 @@ def enable_high_resolution_timer() -> bool:
     try:
         import ctypes
 
+        try:
+            _disable_power_throttling()
+        except Exception as e:  # Older Windows: no ProcessPowerThrottling
+            logger.debug(f"Power throttling opt-out unavailable: {e}")
         return ctypes.windll.winmm.timeBeginPeriod(1) == 0
     except Exception as e:  # pragma: no cover - platform specific
         logger.debug(f"High resolution timer unavailable: {e}")
         return False
+
+
+def _disable_power_throttling():
+    """Opt out of Windows 11 power throttling for this process.
+
+    Windows 11 ignores a process's timer-resolution request once it owns a window that
+    isn't visible (a minimized video window, SDL's hidden helper window): asyncio sleeps
+    then round up to ~15.6 ms again. It may also run the process at reduced speed
+    (EcoQoS) when it's in the background. Both are wrong for live visuals.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    class PROCESS_POWER_THROTTLING_STATE(ctypes.Structure):
+        _fields_ = [("Version", wintypes.ULONG), ("ControlMask", wintypes.ULONG), ("StateMask", wintypes.ULONG)]
+
+    EXECUTION_SPEED, IGNORE_TIMER_RESOLUTION = 0x1, 0x4
+    state = PROCESS_POWER_THROTTLING_STATE(1, EXECUTION_SPEED | IGNORE_TIMER_RESOLUTION, 0)  # 0 = never throttle
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.SetProcessInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    kernel32.SetProcessInformation.restype = wintypes.BOOL
+    if not kernel32.SetProcessInformation(kernel32.GetCurrentProcess(), 4,  # ProcessPowerThrottling
+                                          ctypes.byref(state), ctypes.sizeof(state)):
+        raise OSError(ctypes.get_last_error(), "SetProcessInformation failed")
 
 
 def ensure_loop_midi_setup():
@@ -145,7 +174,11 @@ def _video_options():
         "backend": os.getenv("VIDEO_RENDERER", "auto"),
         "encoder": os.getenv("VIDEO_ENCODER", "auto"),
         "bitrate": os.getenv("VIDEO_BITRATE") or None,
+        # Screen output: "window" (preview) or a monitor number (1 = primary, 2 = HDMI/USB-C...)
+        "display": os.getenv("VIDEO_DISPLAY") or None,
     }
+    if os.getenv("VIDEO_DISPLAY_FULLSCREEN", "").strip():
+        options["display_fullscreen"] = _flag("VIDEO_DISPLAY_FULLSCREEN", True)
     size = os.getenv("VIDEO_SIZE", "").lower().strip()
     if size:
         width, height = size.split("x")

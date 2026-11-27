@@ -9,6 +9,7 @@ aiohttp              # one-shot HTTP pull (WebSocketReceiver.get_current_frame) 
 numpy
 opencv-python-headless
 moderngl             # GPU rendering; without it (or a GPU driver) the CPU renderer is used
+pygame-ce            # Video on a screen / projector (VIDEO_DISPLAY)
 
 # Development
 pytest>=8

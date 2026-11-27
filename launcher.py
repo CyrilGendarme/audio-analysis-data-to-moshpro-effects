@@ -41,7 +41,10 @@ DESTINATIONS = {
     "UDP: send to an address (host:port)": "udp",
     "Record to a file": "file",
     "Custom ffmpeg URL": "url",
+    "No stream (screen only)": "none",
 }
+
+SCREEN_OFF, SCREEN_WINDOW = "Off", "Preview window (this screen)"
 
 DEFAULTS = {
     "scenario": "MoshPro only", "midi": True, "video": False, "lights": False,
@@ -50,6 +53,7 @@ DEFAULTS = {
     "video_source": "plasma", "video_image": "", "video_renderer": "auto", "video_size": "auto",
     "video_fps": "auto", "video_destination": "SRT: OBS/ffmpeg connect to this PC (port)",
     "video_target": "9000",
+    "video_screen": SCREEN_OFF, "video_screen_fullscreen": True,
     "lights_host": "", "lights_count": "60", "lights_simulate": False,
 }
 
@@ -109,7 +113,7 @@ class Launcher:
                             command=self._on_scenario).pack(side="left", padx=4)
         row = ttk.Frame(box)
         row.pack(fill="x", padx=6, pady=(0, 6))
-        for key, label in (("midi", "MoshPro (MIDI)"), ("video", "Video stream"), ("lights", "LED lights")):
+        for key, label in (("midi", "MoshPro (MIDI)"), ("video", "Video"), ("lights", "LED lights")):
             ttk.Checkbutton(row, text=label, variable=self.vars[key], command=self._on_output_toggle).pack(side="left", padx=6)
 
         # General
@@ -129,7 +133,7 @@ class Launcher:
         self.api_status.pack(side="left", padx=10)
 
         # Video
-        self.video_box = box = ttk.LabelFrame(main, text="Video stream")
+        self.video_box = box = ttk.LabelFrame(main, text="Video")
         grid = ttk.Frame(box)
         grid.pack(fill="x", padx=6, pady=4)
         ttk.Label(grid, text="Source").grid(row=0, column=0, sticky="w")
@@ -156,6 +160,17 @@ class Launcher:
         ttk.Button(dest, text="…", width=3, command=self._pick_record_file).pack(side="left")
         self.video_hint = ttk.Label(grid, text="", foreground="#2a6")
         self.video_hint.grid(row=4, column=1, sticky="w")
+        ttk.Label(grid, text="Show on screen").grid(row=5, column=0, sticky="w")
+        screen = ttk.Frame(grid)
+        screen.grid(row=5, column=1, sticky="w")
+        self.screen_combo = ttk.Combobox(screen, textvariable=self.vars["video_screen"], state="readonly", width=40)
+        self.screen_combo.pack(side="left")
+        ttk.Button(screen, text="↻", width=3, command=self._refresh_screens).pack(side="left", padx=4)
+        ttk.Checkbutton(screen, text="Fullscreen on displays", variable=self.vars["video_screen_fullscreen"]).pack(side="left", padx=4)
+        ttk.Label(grid, text="HDMI / USB-C / projector screens appear as Display 2, 3… (↻ after plugging one in)."
+                  "  In the video window: F = fullscreen, Esc = windowed.", foreground="gray").grid(
+            row=6, column=1, sticky="w")
+        self._refresh_screens()
         for key in ("video_destination", "video_target"):
             self.vars[key].trace_add("write", lambda *_: self._update_hint())
 
@@ -233,6 +248,36 @@ class Launcher:
             self.vars["video_image"].set(path)
             self.vars["video_source"].set("image")
 
+    def _refresh_screens(self):
+        """List monitors (in a child process: keeps SDL out of the Tk process)."""
+        choices = [SCREEN_OFF, SCREEN_WINDOW]
+        try:
+            out = subprocess.run(
+                [sys.executable, "-c", "import json; from src.video.display import list_displays; "
+                 "print(json.dumps(list_displays()))"],
+                cwd=ROOT, capture_output=True, text=True, timeout=15, creationflags=NO_WINDOW,
+            ).stdout.strip().splitlines()
+            for d in json.loads(out[-1]) if out else []:
+                primary = ", main" if d["index"] == 0 else ""
+                choices.append(f"Display {d['index'] + 1}: {d['name']} ({d['width']}x{d['height']}{primary})")
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            pass
+        self.screen_combo.configure(values=choices)
+        current = self.vars["video_screen"].get()
+        if current not in choices:
+            # Keep the same display number if its name changed; else turn the screen output off
+            number = current.split(":")[0]
+            self.vars["video_screen"].set(next((c for c in choices if c.split(":")[0] == number), SCREEN_OFF))
+
+    def _screen_setting(self) -> str:
+        """VIDEO_DISPLAY value for the chosen screen: "", "window" or the display number."""
+        choice = self.vars["video_screen"].get()
+        if choice == SCREEN_WINDOW:
+            return "window"
+        if choice.startswith("Display "):
+            return choice.split(":")[0].split()[1]
+        return ""
+
     def _pick_record_file(self):
         if DESTINATIONS[self.vars["video_destination"].get()] == "file":
             path = filedialog.asksaveasfilename(title="Record to", defaultextension=".ts",
@@ -247,6 +292,9 @@ class Launcher:
             self.video_hint.configure(text=str(e), foreground="#d33")
             return
         mode = DESTINATIONS[self.vars["video_destination"].get()]
+        if mode == "none":
+            self.video_hint.configure(text="No network stream: choose a screen below", foreground="gray")
+            return
         if mode == "srt":
             port = self.vars["video_target"].get().strip() or "9000"
             text = f"OBS Media Source / ffplay: srt://127.0.0.1:{port}  (other machines: srt://{local_ip()}:{port})"
@@ -261,6 +309,8 @@ class Launcher:
     def _video_url(self) -> str:
         mode = DESTINATIONS[self.vars["video_destination"].get()]
         target = self.vars["video_target"].get().strip()
+        if mode == "none":
+            return "none"
         if mode == "srt":
             port = target or "9000"
             if not port.isdigit():
@@ -288,7 +338,7 @@ class Launcher:
                    MIDI_ENABLED="1" if v["midi"] else "0",
                    VIDEO_ENABLED="1" if v["video"] else "0",
                    LIGHTS_HOST="")
-        for key in ("VIDEO_SIZE", "VIDEO_FPS"):
+        for key in ("VIDEO_SIZE", "VIDEO_FPS", "VIDEO_DISPLAY", "VIDEO_DISPLAY_FULLSCREEN"):
             env.pop(key, None)
         if v["video"]:
             if v["video_source"] == "image":
@@ -299,6 +349,14 @@ class Launcher:
                 env["VIDEO_SOURCE"] = v["video_source"]
             env["VIDEO_RENDERER"] = v["video_renderer"]
             env["VIDEO_OUTPUT"] = self._video_url()
+            screen = self._screen_setting()
+            if env["VIDEO_OUTPUT"] == "none" and not screen:
+                raise ValueError("The video goes nowhere: choose a stream destination or a screen")
+            if screen:
+                env["VIDEO_DISPLAY"] = screen
+                # The preview window opens as a window (F = fullscreen); monitors follow the checkbox
+                fullscreen = v["video_screen_fullscreen"] and screen != "window"
+                env["VIDEO_DISPLAY_FULLSCREEN"] = "1" if fullscreen else "0"
             if v["video_size"] not in ("", "auto"):
                 env["VIDEO_SIZE"] = v["video_size"]
             if v["video_fps"] not in ("", "auto"):
@@ -366,6 +424,10 @@ class Launcher:
             messagebox.showwarning("Preview", str(e))
             return
         mode = DESTINATIONS[self.vars["video_destination"].get()]
+        if mode == "none":
+            messagebox.showinfo("Preview", "There's no stream to preview. Choose 'Preview window' in "
+                                           "'Show on screen' to see the video directly.")
+            return
         if mode == "srt":
             url = url.replace("0.0.0.0", "127.0.0.1").replace("mode=listener", "mode=caller")
         elif mode == "udp":
