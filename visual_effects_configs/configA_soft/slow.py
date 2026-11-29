@@ -43,8 +43,8 @@ MAPPINGS = [
             EffectMapping(
                 min_value=0.05,
                 max_value=0.35,
-                midi_min=20,
-                midi_max=89,
+                midi_min=10,
+                midi_max=40,
                 effect=WOBBLE,
                 randomness=0,
             ),
