@@ -7,32 +7,40 @@ a list of MoshProEffect objects.
 """
 
 import re
-import tkinter as tk
 from pathlib import Path
-from tkinter import messagebox, ttk
 from typing import Dict, List, Optional
 
 import mido
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QGridLayout,
+                             QGroupBox, QHBoxLayout, QLabel, QMainWindow,
+                             QMessageBox, QPushButton, QRadioButton, QSpinBox,
+                             QWidget)
+from qt_ui_kit import accent_button, dim_label
+from qt_ui_kit.theme import ACCENT_TEXT, SPACE_LG, SPACE_MD, SPACE_SM
 
 from ..effects import available as available_moshpro_effects
 from ..effects import get_all_channel_code_pairs
 from ..midi.ports import get_midi_output_matching_regex  # noqa: F401 (re-exported)
 from ..types import MoshProEffect
+from .qt_support import (WidgetVar, ensure_app, install_excepthook,
+                         set_char_width, set_text_colour)
 
 
 
 
-class MIDIHelperGUI:
+class MIDIHelperGUI(QMainWindow):
     """GUI for MIDI message configuration and sending."""
 
     def __init__(
         self,
-        root: tk.Tk,
         midi_port_name: str = "Audio Analysis To Moshpro",
+        parent: Optional[QWidget] = None,
     ):
-        self.root = root
-        self.root.title("MoshPro MIDI Mapper - Configuration Helper")
-        self.root.geometry("600x550")
+        super().__init__(parent)
+        self.root = self  # the main window (was the Tk root)
+        self.setWindowTitle("MoshPro MIDI Mapper - Configuration Helper")
+        self.resize(600, 600)
 
         self.midi_port_name = midi_port_name
 
@@ -86,380 +94,157 @@ class MIDIHelperGUI:
 
         effect_names = [effect.effect_name for effect in self.moshpro_effects.values()]
 
-        self.config_combo["values"] = effect_names
+        self.config_combo.clear()
+        self.config_combo.addItems(effect_names)
 
         if effect_names:
-            self.config_combo.current(0)
+            self.config_combo.setCurrentIndex(0)
             self._on_effect_selected()
+
+    @staticmethod
+    def _spinbox(low: int, high: int, value: int) -> tuple:
+        """Spin box and its get()/set() accessor (string values, as before the Qt port)."""
+        spin = QSpinBox()
+        spin.setRange(low, high)
+        spin.setValue(value)
+        set_char_width(spin, 10)
+        return spin, WidgetVar(lambda: str(spin.value()), lambda v: spin.setValue(int(v)))
+
+    @staticmethod
+    def _value_label() -> QLabel:
+        label = QLabel("-")
+        set_text_colour(label, ACCENT_TEXT)
+        return label
 
     def _setup_ui(self):
         """Create the GUI components."""
 
         # Main frame
-        main_frame = ttk.Frame(self.root, padding="10")
-        main_frame.grid(row=0, column=0, sticky="nsew")
-
-        self.root.columnconfigure(0, weight=1)
-        self.root.rowconfigure(0, weight=1)
-
-        main_frame.columnconfigure(1, weight=1)
+        main_frame = QWidget()
+        self.setCentralWidget(main_frame)
+        main = QGridLayout(main_frame)
+        main.setContentsMargins(SPACE_MD, SPACE_MD, SPACE_MD, SPACE_MD)
+        main.setHorizontalSpacing(SPACE_SM)
+        main.setVerticalSpacing(SPACE_MD)
+        main.setColumnStretch(1, 1)
 
         # ================================================================
         # MoshPro Effect Selection
         # ================================================================
 
-        ttk.Label(
-            main_frame,
-            text="MoshPro Effect:",
-        ).grid(
-            row=0,
-            column=0,
-            sticky="w",
-            pady=5,
-        )
+        main.addWidget(QLabel("MoshPro Effect:"), 0, 0)
 
-        self.config_var = tk.StringVar()
+        self.config_combo = QComboBox()
+        set_char_width(self.config_combo, 40, fixed=False)
+        main.addWidget(self.config_combo, 0, 1)
+        self.config_var = WidgetVar(self.config_combo.currentText, self.config_combo.setCurrentText)
 
-        self.config_combo = ttk.Combobox(
-            main_frame,
-            textvariable=self.config_var,
-            state="readonly",
-            width=40,
-        )
-
-        self.config_combo.grid(
-            row=0,
-            column=1,
-            sticky="ew",
-            pady=5,
-        )
-
-        self.config_combo.bind(
-            "<<ComboboxSelected>>",
-            self._on_effect_selected,
-        )
+        self.config_combo.activated.connect(lambda _index: self._on_effect_selected())
 
         # ================================================================
         # MIDI Configuration
         # ================================================================
 
-        config_frame = ttk.LabelFrame(
-            main_frame,
-            text="MIDI Configuration",
-            padding="10",
-        )
-
-        config_frame.grid(
-            row=2,
-            column=0,
-            columnspan=2,
-            sticky="ew",
-            pady=10,
-        )
-
-        config_frame.columnconfigure(1, weight=1)
+        config_frame = QGroupBox("MIDI Configuration")
+        main.addWidget(config_frame, 2, 0, 1, 2)
+        config = QGridLayout(config_frame)
+        config.setContentsMargins(0, 0, 0, 0)
+        config.setHorizontalSpacing(SPACE_MD)
+        config.setVerticalSpacing(SPACE_SM)
+        config.setColumnStretch(3, 1)
 
         # Channel
-        ttk.Label(
-            config_frame,
-            text="Channel:",
-        ).grid(
-            row=0,
-            column=0,
-            sticky="w",
-            pady=5,
-        )
-
-        self.channel_var = tk.StringVar(value="0")
-
-        channel_spin = ttk.Spinbox(
-            config_frame,
-            from_=0,
-            to=15,
-            textvariable=self.channel_var,
-            width=10,
-        )
-
-        channel_spin.grid(
-            row=0,
-            column=1,
-            sticky="w",
-            pady=5,
-        )
+        config.addWidget(QLabel("Channel:"), 0, 0)
+        channel_spin, self.channel_var = self._spinbox(0, 15, 0)
+        config.addWidget(channel_spin, 0, 1)
 
         # Type
-        ttk.Label(
-            config_frame,
-            text="Type:",
-        ).grid(
-            row=1,
-            column=0,
-            sticky="w",
-            pady=5,
-        )
-
-        type_frame = ttk.Frame(config_frame)
-        type_frame.grid(
-            row=1,
-            column=1,
-            sticky="w",
-            pady=5,
-        )
-
-        ttk.Radiobutton(
-            type_frame,
-            text="Note (Trigger)",
-            variable=(
-                self.type_var
-                if hasattr(self, "type_var")
-                else (self._create_type_var())
-            ),
-            value="Note",
-            command=self._update_type_display,
-        ).pack(
-            side="left",
-            padx=5,
-        )
-
-        ttk.Radiobutton(
-            type_frame,
-            text="CC (Continuous)",
-            variable=self.type_var,
-            value="CC",
-            command=self._update_type_display,
-        ).pack(
-            side="left",
-            padx=5,
-        )
+        config.addWidget(QLabel("Type:"), 1, 0)
+        type_row = QHBoxLayout()
+        type_row.setSpacing(SPACE_SM)
+        self._type_group = QButtonGroup(config_frame)
+        self._type_buttons = {}
+        for value, text in (("Note", "Note (Trigger)"), ("CC", "CC (Continuous)")):
+            button = QRadioButton(text)
+            self._type_group.addButton(button)
+            self._type_buttons[value] = button
+            type_row.addWidget(button)
+        type_row.addStretch(1)
+        config.addLayout(type_row, 1, 1, 1, 3)
+        self._create_type_var()
+        self._type_group.buttonClicked.connect(lambda _button: self._update_type_display())
 
         # MIDI Note / CC
-        ttk.Label(
-            config_frame,
-            text="Note/CC #:",
-        ).grid(
-            row=2,
-            column=0,
-            sticky="w",
-            pady=5,
-        )
-
-        self.note_var = tk.StringVar(value="0")
-
-        note_spin = ttk.Spinbox(
-            config_frame,
-            from_=0,
-            to=127,
-            textvariable=self.note_var,
-            width=10,
-        )
-
-        note_spin.grid(
-            row=2,
-            column=1,
-            sticky="w",
-            pady=5,
-        )
-
-        self.note_label = ttk.Label(
-            config_frame,
-            text="(CC# 0-119)",
-        )
-
-        self.note_label.grid(
-            row=2,
-            column=2,
-            sticky="w",
-            padx=10,
-            pady=5,
-        )
+        config.addWidget(QLabel("Note/CC #:"), 2, 0)
+        note_spin, self.note_var = self._spinbox(0, 127, 0)
+        config.addWidget(note_spin, 2, 1)
+        self.note_label = QLabel("(CC# 0-119)")
+        config.addWidget(self.note_label, 2, 2)
 
         # Velocity / Value
-        ttk.Label(
-            config_frame,
-            text="Velocity/Value:",
-        ).grid(
-            row=3,
-            column=0,
-            sticky="w",
-            pady=5,
-        )
-
-        self.velocity_var = tk.StringVar(value="100")
-
-        velocity_spin = ttk.Spinbox(
-            config_frame,
-            from_=0,
-            to=127,
-            textvariable=self.velocity_var,
-            width=10,
-        )
-
-        velocity_spin.grid(
-            row=3,
-            column=1,
-            sticky="w",
-            pady=5,
-        )
-
-        self.velocity_label = ttk.Label(
-            config_frame,
-            text="(CC value 0-127)",
-        )
-
-        self.velocity_label.grid(
-            row=3,
-            column=2,
-            sticky="w",
-            padx=10,
-            pady=5,
-        )
+        config.addWidget(QLabel("Velocity/Value:"), 3, 0)
+        velocity_spin, self.velocity_var = self._spinbox(0, 127, 100)
+        config.addWidget(velocity_spin, 3, 1)
+        self.velocity_label = QLabel("(CC value 0-127)")
+        config.addWidget(self.velocity_label, 3, 2)
 
         # ================================================================
         # Effect Details
         # ================================================================
 
-        info_frame = ttk.LabelFrame(
-            main_frame,
-            text="Effect Details",
-            padding="10",
-        )
+        info_frame = QGroupBox("Effect Details")
+        main.addWidget(info_frame, 3, 0, 1, 2)
+        info = QGridLayout(info_frame)
+        info.setContentsMargins(0, 0, 0, 0)
+        info.setHorizontalSpacing(SPACE_MD)
+        info.setVerticalSpacing(SPACE_SM)
+        info.setColumnStretch(1, 1)
 
-        info_frame.grid(
-            row=3,
-            column=0,
-            columnspan=2,
-            sticky="ew",
-            pady=10,
-        )
+        info.addWidget(QLabel("Effect Name:"), 0, 0)
+        self.event_name_label = self._value_label()
+        info.addWidget(self.event_name_label, 0, 1)
 
-        info_frame.columnconfigure(1, weight=1)
+        info.addWidget(QLabel("MIDI Code:"), 1, 0)
+        self.midi_code_label = self._value_label()
+        info.addWidget(self.midi_code_label, 1, 1)
 
-        ttk.Label(
-            info_frame,
-            text="Effect Name:",
-        ).grid(
-            row=0,
-            column=0,
-            sticky="w",
-            pady=3,
-        )
-
-        self.event_name_label = ttk.Label(
-            info_frame,
-            text="-",
-            foreground="blue",
-        )
-
-        self.event_name_label.grid(
-            row=0,
-            column=1,
-            sticky="w",
-            pady=3,
-        )
-
-        ttk.Label(
-            info_frame,
-            text="MIDI Code:",
-        ).grid(
-            row=1,
-            column=0,
-            sticky="w",
-            pady=3,
-        )
-
-        self.midi_code_label = ttk.Label(
-            info_frame,
-            text="-",
-            foreground="blue",
-        )
-
-        self.midi_code_label.grid(
-            row=1,
-            column=1,
-            sticky="w",
-            pady=3,
-        )
-
-        ttk.Label(
-            info_frame,
-            text="Channel:",
-        ).grid(
-            row=2,
-            column=0,
-            sticky="w",
-            pady=3,
-        )
-
-        self.effect_channel_label = ttk.Label(
-            info_frame,
-            text="-",
-            foreground="blue",
-        )
-
-        self.effect_channel_label.grid(
-            row=2,
-            column=1,
-            sticky="w",
-            pady=3,
-        )
+        info.addWidget(QLabel("Channel:"), 2, 0)
+        self.effect_channel_label = self._value_label()
+        info.addWidget(self.effect_channel_label, 2, 1)
 
         # ================================================================
         # Buttons
         # ================================================================
 
-        button_frame = ttk.Frame(main_frame)
-
-        button_frame.grid(
-            row=4,
-            column=0,
-            columnspan=2,
-            sticky="ew",
-            pady=15,
-        )
-
-        ttk.Button(
-            button_frame,
-            text="Send MIDI Message",
-            command=self._send_midi,
-        ).pack(
-            side="left",
-            padx=5,
-        )
-
-        ttk.Button(
-            button_frame,
-            text="Exit",
-            command=self.root.quit,
-        ).pack(
-            side="right",
-            padx=5,
-        )
+        buttons = QHBoxLayout()
+        buttons.setContentsMargins(0, SPACE_LG - SPACE_MD, 0, 0)
+        buttons.addWidget(accent_button("Send MIDI Message", on_click=self._send_midi))
+        buttons.addStretch(1)
+        exit_btn = QPushButton("Exit")
+        exit_btn.clicked.connect(lambda _checked=False: QApplication.quit())
+        buttons.addWidget(exit_btn)
+        main.addLayout(buttons, 4, 0, 1, 2)
 
         # ================================================================
         # Status Bar
         # ================================================================
 
-        self.status_var = tk.StringVar(value=f"Ready | Port: {self.midi_port_name}")
-
-        status_bar = ttk.Label(
-            main_frame,
-            textvariable=self.status_var,
-            relief="sunken",
-            anchor="w",
-        )
-
-        status_bar.grid(
-            row=5,
-            column=0,
-            columnspan=2,
-            sticky="ew",
-            pady=5,
-        )
+        self.status_label = dim_label(f"Ready | Port: {self.midi_port_name}")
+        main.addWidget(self.status_label, 5, 0, 1, 2)
+        main.setRowStretch(6, 1)
 
     def _create_type_var(self):
-        """Create the MIDI type variable."""
+        """Create the MIDI type variable (radio buttons Note / CC, CC by default)."""
 
-        self.type_var = tk.StringVar(value="CC")
+        def get():
+            return next((v for v, b in self._type_buttons.items() if b.isChecked()), "")
+
+        def set_(value):
+            if value in self._type_buttons:
+                self._type_buttons[value].setChecked(True)
+
+        self.type_var = WidgetVar(get, set_)
+        self.type_var.set("CC")
         return self.type_var
 
     def _on_effect_selected(self, event=None):
@@ -503,11 +288,11 @@ class MIDIHelperGUI:
         self.velocity_var.set("127")
 
         # Effect details
-        self.event_name_label.config(text=effect.effect_name)
+        self.event_name_label.setText(effect.effect_name)
 
-        self.midi_code_label.config(text=str(effect.midi_code))
+        self.midi_code_label.setText(str(effect.midi_code))
 
-        self.effect_channel_label.config(text=str(effect.channel))
+        self.effect_channel_label.setText(str(effect.channel))
 
         self._update_status(
             f"Selected effect: {effect.effect_name} " f"(CC #{effect.midi_code})"
@@ -516,9 +301,9 @@ class MIDIHelperGUI:
     def _clear_effect_info(self):
         """Clear effect information displays."""
 
-        self.event_name_label.config(text="-")
-        self.midi_code_label.config(text="-")
-        self.effect_channel_label.config(text="-")
+        self.event_name_label.setText("-")
+        self.midi_code_label.setText("-")
+        self.effect_channel_label.setText("-")
 
         self.selected_effect = None
 
@@ -528,11 +313,11 @@ class MIDIHelperGUI:
         is_cc = self.type_var.get() == "CC"
 
         if is_cc:
-            self.note_label.config(text="(CC# 0-119)")
-            self.velocity_label.config(text="(CC value 0-127)")
+            self.note_label.setText("(CC# 0-119)")
+            self.velocity_label.setText("(CC value 0-127)")
         else:
-            self.note_label.config(text="(C4 = 60, range 0-127)")
-            self.velocity_label.config(text="(Velocity 0-127)")
+            self.note_label.setText("(C4 = 60, range 0-127)")
+            self.velocity_label.setText("(Velocity 0-127)")
 
     def _send_midi(self):
         """Send the configured MIDI message via the loopMIDI port."""
@@ -545,21 +330,24 @@ class MIDIHelperGUI:
 
             # Validate ranges
             if not 0 <= channel <= 15:
-                messagebox.showerror(
+                QMessageBox.critical(
+                    self,
                     "Error",
                     "Channel must be 0-15",
                 )
                 return
 
             if not 0 <= note_cc <= 127:
-                messagebox.showerror(
+                QMessageBox.critical(
+                    self,
                     "Error",
                     "Note/CC must be 0-127",
                 )
                 return
 
             if not 0 <= velocity <= 127:
-                messagebox.showerror(
+                QMessageBox.critical(
+                    self,
                     "Error",
                     "Velocity/Value must be 0-127",
                 )
@@ -612,7 +400,8 @@ class MIDIHelperGUI:
                         "\n\nNo MIDI ports found. " "Is loopMIDI installed and running?"
                     )
 
-                messagebox.showerror(
+                QMessageBox.critical(
+                    self,
                     "MIDI Connection Error",
                     error_msg,
                 )
@@ -633,7 +422,8 @@ class MIDIHelperGUI:
                 )
 
             except (IOError, OSError) as e:
-                messagebox.showerror(
+                QMessageBox.critical(
+                    self,
                     "MIDI Send Error",
                     f"Failed to send MIDI message:\n{str(e)}",
                 )
@@ -647,7 +437,7 @@ class MIDIHelperGUI:
             #     f"{msg_type} #{note_cc}, " f"value {velocity} " f"on channel {channel}"
             # )
 
-            # messagebox.showinfo(
+            # QMessageBox.information(
             #     "MIDI Sent",
             #     f"Message sent to '{self.midi_port_name}':\n"
             #     f"{msg_desc}\n\n"
@@ -655,7 +445,8 @@ class MIDIHelperGUI:
             # )
 
         except ValueError:
-            messagebox.showerror(
+            QMessageBox.critical(
+                self,
                 "Error",
                 "Invalid MIDI parameters",
             )
@@ -663,8 +454,8 @@ class MIDIHelperGUI:
     def _update_status(self, message: str):
         """Update the status bar message."""
 
-        self.status_var.set(message)
-        self.root.update_idletasks()
+        self.status_label.setText(message)
+        self.status_label.repaint()
 
 
 def launch_gui(
@@ -678,14 +469,17 @@ def launch_gui(
             Name of the loopMIDI virtual port to send messages to.
     """
 
-    root = tk.Tk()
+    app = ensure_app()
+    install_excepthook()
 
-    app = MIDIHelperGUI(
-        root,
+    gui = MIDIHelperGUI(
         midi_port_name,
     )
+    # Free the window on close, while the QApplication still exists
+    gui.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+    gui.show()
 
-    root.mainloop()
+    app.exec()
 
 
 if __name__ == "__main__":

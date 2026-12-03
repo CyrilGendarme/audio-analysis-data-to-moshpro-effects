@@ -4,139 +4,187 @@ Widget builders for MIDI GUI helper.
 Builders for UI components and parameter input widgets.
 """
 
-import tkinter as tk
-from tkinter import ttk
-from typing import Dict, Callable, Any
+from typing import Any, Callable, Dict
+
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import (QGroupBox, QHBoxLayout, QLabel, QLineEdit, QPushButton,
+                             QSlider, QSpinBox, QVBoxLayout, QWidget)
+from qt_ui_kit import TextEditor, font
+from qt_ui_kit.theme import (ACCENT_TEXT, FONT_MONO_SM, FONT_UI, SPACE_LG, SPACE_MD,
+                             SPACE_SM, SPACE_XS)
+
+from .qt_support import WidgetVar, set_char_width, set_text_colour
+
+_CENTER = Qt.AlignmentFlag.AlignHCenter
+_LEFT = Qt.AlignmentFlag.AlignLeft
+
+
+def _section(parent: QWidget, title: str) -> QVBoxLayout:
+    """LabelFrame equivalent added to `parent`'s layout; returns the section's layout."""
+    box = QGroupBox(title)
+    layout = QVBoxLayout(box)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.setSpacing(SPACE_XS)
+    if parent is not None and parent.layout() is not None:
+        parent.layout().addWidget(box)
+    return layout
+
+
+def _text_area(height_lines: int, mono: bool) -> TextEditor:
+    """Editable text area in the kit colours (the kit's LogView is read-only)."""
+    editor = TextEditor()
+    editor.setFont(font(FONT_MONO_SM if mono else FONT_UI))
+    editor.setFixedHeight(editor.fontMetrics().lineSpacing() * height_lines + 2 * SPACE_SM + 8)
+    set_char_width(editor, 60, fixed=False)
+    return editor
+
+
+def _spinbox(value: int) -> tuple:
+    spin = QSpinBox()
+    spin.setRange(0, 127)
+    spin.setValue(value)
+    set_char_width(spin, 10)
+    return spin, WidgetVar(spin.value, lambda v: spin.setValue(int(v)))
 
 
 class EffectInfoBuilder:
     """Builds UI components for displaying and editing effect information."""
-    
+
     @staticmethod
-    def build_info_section(parent: tk.Widget, command_callback: Callable = None) -> Dict[str, Any]:
+    def build_info_section(parent: QWidget, command_callback: Callable = None) -> Dict[str, Any]:
         """
         Build the effect information display section.
-        
+
         Returns:
             Dictionary with widget references
         """
         widgets = {}
-        
+
         # Info frame
-        info_frame = ttk.LabelFrame(parent, text="Effect Information", padding=10)
-        info_frame.pack(side=tk.TOP, fill=tk.BOTH, padx=5, pady=5)
-        
-        ttk.Label(info_frame, text="Name:").pack(anchor=tk.W)
-        name_label = ttk.Label(info_frame, text="(No effect selected)", foreground="blue")
-        name_label.pack(anchor=tk.W, padx=20)
+        info = _section(parent, "Effect Information")
+
+        info.addWidget(QLabel("Name:"), 0, _LEFT)
+        name_label = QLabel("(No effect selected)")
+        set_text_colour(name_label, ACCENT_TEXT)
+        name_label.setContentsMargins(SPACE_LG, 0, 0, 0)
+        info.addWidget(name_label, 0, _LEFT)
         widgets['name_label'] = name_label
-        
-        ttk.Label(info_frame, text="MIDI CC:").pack(anchor=tk.W)
-        cc_label = ttk.Label(info_frame, text="")
-        cc_label.pack(anchor=tk.W, padx=20)
+
+        info.addWidget(QLabel("MIDI CC:"), 0, _LEFT)
+        cc_label = QLabel("")
+        cc_label.setContentsMargins(SPACE_LG, 0, 0, 0)
+        info.addWidget(cc_label, 0, _LEFT)
         widgets['cc_label'] = cc_label
-        
-        ttk.Label(info_frame, text="Description:").pack(anchor=tk.W, pady=(10, 0))
-        desc_text = tk.Text(info_frame, height=4, width=60, wrap=tk.WORD)
-        desc_text.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
+
+        info.addSpacing(SPACE_MD)
+        info.addWidget(QLabel("Description:"), 0, _LEFT)
+        desc_text = _text_area(4, mono=False)
+        desc_text.setLineWrapMode(TextEditor.LineWrapMode.WidgetWidth)
+        info.addWidget(desc_text, 1)
         widgets['desc_text'] = desc_text
-        
+
         return widgets
 
     @staticmethod
-    def build_value_input_section(parent: tk.Widget) -> Dict[str, Any]:
+    def build_value_input_section(parent: QWidget) -> Dict[str, Any]:
         """
         Build the value input section for sending MIDI values.
-        
+
         Returns:
             Dictionary with widget references
         """
         widgets = {}
-        
-        input_frame = ttk.LabelFrame(parent, text="Send MIDI Value", padding=10)
-        input_frame.pack(side=tk.TOP, fill=tk.X, padx=5, pady=5)
-        
-        ttk.Label(input_frame, text="Value (0-127):").pack(anchor=tk.W)
-        
-        slider_frame = ttk.Frame(input_frame)
-        slider_frame.pack(fill=tk.X, padx=5, pady=5)
-        
-        value_var = tk.IntVar(value=0)
-        slider = ttk.Scale(slider_frame, from_=0, to=127, orient=tk.HORIZONTAL, 
-                          variable=value_var, command=lambda v: update_label(int(float(v))))
-        slider.pack(side=tk.LEFT, fill=tk.X, expand=True)
-        widgets['value_var'] = value_var
+
+        section = _section(parent, "Send MIDI Value")
+
+        section.addWidget(QLabel("Value (0-127):"), 0, _LEFT)
+
+        slider_row = QHBoxLayout()
+        slider_row.setSpacing(SPACE_XS)
+        section.addLayout(slider_row)
+
+        slider = QSlider(Qt.Orientation.Horizontal)
+        slider.setRange(0, 127)
+        slider.setValue(0)
+        slider_row.addWidget(slider, 1)
+        widgets['value_var'] = WidgetVar(slider.value, lambda v: slider.setValue(int(v)))
         widgets['slider'] = slider
-        
-        value_label = ttk.Label(slider_frame, text="0")
-        value_label.pack(side=tk.LEFT, padx=5, width=5)
+
+        value_label = QLabel("0")
+        # The Tk version passed width=5 to pack(), which raised TclError; here the
+        # label simply gets the intended 5-character width.
+        value_label.setFixedWidth(value_label.fontMetrics().averageCharWidth() * 5)
+        slider_row.addWidget(value_label)
         widgets['value_label'] = value_label
-        
+
         def update_label(val):
-            value_label.config(text=str(val))
-        
-        entry_frame = ttk.Frame(input_frame)
-        entry_frame.pack(fill=tk.X, padx=5, pady=5)
-        
-        ttk.Label(entry_frame, text="Or enter value:").pack(side=tk.LEFT)
-        entry = ttk.Entry(entry_frame, width=10)
-        entry.pack(side=tk.LEFT, padx=5)
+            value_label.setText(str(val))
+
+        slider.valueChanged.connect(update_label)
+
+        entry_row = QHBoxLayout()
+        entry_row.setSpacing(SPACE_XS)
+        section.addLayout(entry_row)
+        entry_row.addWidget(QLabel("Or enter value:"))
+        entry = QLineEdit()
+        set_char_width(entry, 10)
+        entry_row.addWidget(entry)
+        entry_row.addStretch(1)
         widgets['value_entry'] = entry
-        
-        send_btn = ttk.Button(input_frame, text="Send MIDI CC")
-        send_btn.pack(pady=10)
+
+        section.addSpacing(SPACE_SM)
+        send_btn = QPushButton("Send MIDI CC")
+        section.addWidget(send_btn, 0, _CENTER)
         widgets['send_btn'] = send_btn
-        
+
         return widgets
 
     @staticmethod
-    def build_note_input_section(parent: tk.Widget) -> Dict[str, Any]:
+    def build_note_input_section(parent: QWidget) -> Dict[str, Any]:
         """
         Build the note input section for MIDI note messages.
-        
+
         Returns:
             Dictionary with widget references
         """
         widgets = {}
-        
-        note_frame = ttk.LabelFrame(parent, text="Send MIDI Note", padding=10)
-        note_frame.pack(side=tk.TOP, fill=tk.X, padx=5, pady=5)
-        
-        ttk.Label(note_frame, text="Note Number (0-127):").pack(anchor=tk.W)
-        note_var = tk.IntVar(value=60)
-        ttk.Spinbox(note_frame, from_=0, to=127, textvariable=note_var, width=10).pack(anchor=tk.W, padx=5, pady=5)
+
+        section = _section(parent, "Send MIDI Note")
+
+        section.addWidget(QLabel("Note Number (0-127):"), 0, _LEFT)
+        note_spin, note_var = _spinbox(60)
+        section.addWidget(note_spin, 0, _LEFT)
         widgets['note_var'] = note_var
-        
-        ttk.Label(note_frame, text="Velocity (0-127):").pack(anchor=tk.W)
-        velocity_var = tk.IntVar(value=100)
-        ttk.Spinbox(note_frame, from_=0, to=127, textvariable=velocity_var, width=10).pack(anchor=tk.W, padx=5, pady=5)
+
+        section.addWidget(QLabel("Velocity (0-127):"), 0, _LEFT)
+        velocity_spin, velocity_var = _spinbox(100)
+        section.addWidget(velocity_spin, 0, _LEFT)
         widgets['velocity_var'] = velocity_var
-        
-        send_note_btn = ttk.Button(note_frame, text="Send Note")
-        send_note_btn.pack(pady=5)
+
+        send_note_btn = QPushButton("Send Note")
+        section.addWidget(send_note_btn, 0, _CENTER)
         widgets['send_note_btn'] = send_note_btn
-        
+
         return widgets
 
     @staticmethod
-    def build_status_section(parent: tk.Widget) -> Dict[str, Any]:
+    def build_status_section(parent: QWidget) -> Dict[str, Any]:
         """
         Build the status display section.
-        
+
         Returns:
             Dictionary with widget references
         """
         widgets = {}
-        
-        status_frame = ttk.LabelFrame(parent, text="Status", padding=10)
-        status_frame.pack(side=tk.TOP, fill=tk.X, padx=5, pady=5)
-        
-        status_text = tk.Text(status_frame, height=5, width=60)
-        status_text.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
+
+        section = _section(parent, "Status")
+
+        status_text = _text_area(5, mono=True)
+        section.addWidget(status_text, 1)
         widgets['status_text'] = status_text
-        
-        clear_btn = ttk.Button(status_frame, text="Clear Status")
-        clear_btn.pack(pady=5)
+
+        clear_btn = QPushButton("Clear Status")
+        section.addWidget(clear_btn, 0, _CENTER)
         widgets['clear_btn'] = clear_btn
-        
+
         return widgets

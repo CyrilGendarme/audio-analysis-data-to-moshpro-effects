@@ -11,10 +11,15 @@ Allows users to:
 
 import logging
 import shutil
-import tkinter as tk
 from pathlib import Path
-from tkinter import messagebox, simpledialog, ttk
-from typing import Any, Dict
+from typing import Any, Dict, Optional
+
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import (QComboBox, QDialog, QInputDialog, QLabel, QLineEdit,
+                             QMessageBox, QPushButton, QTreeWidgetItem,
+                             QWidget)
+from qt_ui_kit import AppShell, vbox
+from qt_ui_kit.theme import DANGER, FG_DIM, SPACE_MD, SPACE_XL, SPACE_XS, SUCCESS
 
 from ..config import ConfigLoader, MoshProPresetExporter
 from ..config.loader import DEFAULT_EFFECTS_PATH
@@ -24,8 +29,10 @@ from ..types import (AudioDataMapping, EffectMapping, EventEnvelope,
                      MoshProEffect)
 from .file_operations import (ConfigCodeGenerator, ConfigFileOperations,
                               item_matches_envelope, item_matches_field)
-from .widgets import (AUDIO_FEATURES, EnvelopesTabBuilder, ExportTabBuilder,
-                      MappingsTabBuilder)
+from .qt_support import (WidgetVar, ensure_app, install_excepthook,
+                         set_char_width, set_text_colour)
+from .widgets import (AUDIO_FEATURES, VALUE_ROLE, EnvelopesTabBuilder,
+                      ExportTabBuilder, MappingsTabBuilder)
 
 logger = logging.getLogger(__name__)
 
@@ -33,101 +40,112 @@ logger = logging.getLogger(__name__)
 class EffectsConfigGUI:
     """Main GUI for effects configuration."""
 
-    def __init__(self, root: tk.Tk):
-        self.root = root
-        self.root.title("Visual Effects Configuration")
-        self.root.geometry("1200x800")
-
+    def __init__(self, parent: Optional[QWidget] = None):
         # Load available MoshPro effects
         self.moshpro_effects = self._load_moshpro_effects()
 
-        self.current_config_name = tk.StringVar()
         self.config_path = DEFAULT_EFFECTS_PATH
 
-        self._build_ui()
+        self._build_ui(parent)
         self._load_config_list()
 
-    def _build_ui(self):
+    def _build_ui(self, parent: Optional[QWidget] = None):
         """Build the main UI."""
-        # Top frame: Config selection and management
-        top_frame = ttk.Frame(self.root)
-        top_frame.pack(side=tk.TOP, fill=tk.X, padx=5, pady=5)
+        # Kit shell: header (title, config selection and management) + notebook + status bar
+        self.shell = AppShell("Visual Effects Configuration", parent=parent)
+        self.root = self.shell  # the main window (was the Tk root)
+        self.shell.resize(1200, 800)
+        header_layout = self.shell.header.layout()
 
-        ttk.Label(top_frame, text="Config:").pack(side=tk.LEFT, padx=5)
-        self.config_combo = ttk.Combobox(top_frame, textvariable=self.current_config_name, width=30)
-        self.config_combo.pack(side=tk.LEFT, padx=5)
-        self.config_combo.bind("<<ComboboxSelected>>", self._on_config_selected)
+        # Config selection sits right after the title, on the left of the header
+        config_label = QLabel("Config:")
+        set_text_colour(config_label, FG_DIM)
+        self.config_combo = QComboBox()
+        self.config_combo.setEditable(True)
+        self.config_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        set_char_width(self.config_combo, 30)
+        self.config_combo.activated.connect(lambda _index: self._on_config_selected())
+        header_layout.insertSpacing(1, SPACE_XL)
+        header_layout.insertWidget(2, config_label)
+        header_layout.insertWidget(3, self.config_combo)
+        self.current_config_name = WidgetVar(self.config_combo.currentText, self.config_combo.setEditText)
 
-        ttk.Button(top_frame, text="New Config", command=self._create_new_config).pack(side=tk.LEFT, padx=2)
-        ttk.Button(top_frame, text="Delete Config", command=self._delete_config).pack(side=tk.LEFT, padx=2)
-        ttk.Button(top_frame, text="Reload", command=self._load_config_list).pack(side=tk.LEFT, padx=2)
+        # Header buttons are added right to left: New Config, Delete Config, Reload
+        self.shell.add_header_button("Reload", self._load_config_list, variant=None)
+        self.shell.add_header_button("Delete Config", self._delete_config, variant="danger")
+        self.shell.add_header_button("New Config", self._create_new_config)
 
         # Main content: Notebook with tabs
-        notebook = ttk.Notebook(self.root)
-        notebook.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
+        notebook = self.shell.notebook
 
         # Tab 1: Continuous Mappings
-        mappings_frame = ttk.Frame(notebook)
-        notebook.add(mappings_frame, text="Continuous Mappings")
+        mappings_frame = QWidget()
+        notebook.addTab(mappings_frame, "Continuous Mappings")
         self.mappings_w = MappingsTabBuilder.build_tab(mappings_frame, self.moshpro_effects)
         self._bind_mappings_handlers()
 
         # Tab 2: Event Envelopes
-        envelopes_frame = ttk.Frame(notebook)
-        notebook.add(envelopes_frame, text="Event Envelopes")
+        envelopes_frame = QWidget()
+        notebook.addTab(envelopes_frame, "Event Envelopes")
         self.envelopes_w = EnvelopesTabBuilder.build_tab(envelopes_frame, self.moshpro_effects)
         self._bind_envelopes_handlers()
 
         # Tab 3: Export to MoshPro
-        export_frame = ttk.Frame(notebook)
-        notebook.add(export_frame, text="Export to MoshPro")
+        export_frame = QWidget()
+        notebook.addTab(export_frame, "Export to MoshPro")
         self.export_w = ExportTabBuilder.build_tab(export_frame)
         self._bind_export_handlers()
+
+    @staticmethod
+    def _direct_children(widget: QWidget, kind):
+        return widget.findChildren(kind, options=Qt.FindChildOption.FindDirectChildrenOnly)
+
+    @staticmethod
+    def _connect(button: QPushButton, handler) -> None:
+        button.clicked.connect(lambda _checked=False: handler())
 
     def _bind_mappings_handlers(self):
         """Bind event handlers for mappings tab."""
         w = self.mappings_w
-        w['features_tree'].bind("<<TreeviewSelect>>", self._on_feature_selected)
-        # Find and bind buttons
-        for child in w['selected_feature_label'].master.winfo_children():
-            if isinstance(child, ttk.Button) and child.cget('text') == 'Add Effect':
-                child.config(command=self._add_mapping_effect)
-            elif isinstance(child, ttk.Button) and child.cget('text') == 'Remove Effect':
-                child.config(command=self._remove_mapping_effect)
-            elif isinstance(child, ttk.Button) and child.cget('text') == 'Save Mapping':
-                child.config(command=self._save_mapping)
+        w['features_tree'].itemSelectionChanged.connect(self._on_feature_selected)
+        # Find and bind buttons (direct children of the panel only, as in the Tk version)
+        for child in self._direct_children(w['selected_feature_label'].parentWidget(), QPushButton):
+            if child.text() == 'Add Effect':
+                self._connect(child, self._add_mapping_effect)
+            elif child.text() == 'Remove Effect':
+                self._connect(child, self._remove_mapping_effect)
+            elif child.text() == 'Save Mapping':
+                self._connect(child, self._save_mapping)
 
-        w['mappings_list'].bind("<<ListboxSelect>>", self._on_mapping_selected)
+        w['mappings_list'].itemSelectionChanged.connect(self._on_mapping_selected)
         # Find and bind remove mapping button
-        for child in w['mappings_list'].master.winfo_children():
-            if isinstance(child, ttk.Frame):
-                for subchild in child.winfo_children():
-                    if isinstance(subchild, ttk.Button) and subchild.cget('text') == 'Remove Mapping':
-                        subchild.config(command=self._remove_mapping)
+        for child in self._direct_children(w['mappings_list'].parentWidget(), QWidget):
+            for subchild in self._direct_children(child, QPushButton):
+                if subchild.text() == 'Remove Mapping':
+                    self._connect(subchild, self._remove_mapping)
 
     def _bind_envelopes_handlers(self):
         """Bind event handlers for envelopes tab."""
         w = self.envelopes_w
-        w['events_tree'].bind("<<TreeviewSelect>>", self._on_event_selected)
+        w['events_tree'].itemSelectionChanged.connect(self._on_event_selected)
         # Find and bind save button
-        for child in w['selected_event_label'].master.winfo_children():
-            if isinstance(child, ttk.Button) and child.cget('text') == 'Save Envelope':
-                child.config(command=self._save_envelope)
+        for child in self._direct_children(w['selected_event_label'].parentWidget(), QPushButton):
+            if child.text() == 'Save Envelope':
+                self._connect(child, self._save_envelope)
 
-        w['envelopes_list'].bind("<<ListboxSelect>>", self._on_envelope_selected)
+        w['envelopes_list'].itemSelectionChanged.connect(self._on_envelope_selected)
         # Find and bind remove button
-        for child in w['envelopes_list'].master.winfo_children():
-            if isinstance(child, ttk.Frame):
-                for subchild in child.winfo_children():
-                    if isinstance(subchild, ttk.Button) and subchild.cget('text') == 'Remove Envelope':
-                        subchild.config(command=self._remove_envelope)
+        for child in self._direct_children(w['envelopes_list'].parentWidget(), QWidget):
+            for subchild in self._direct_children(child, QPushButton):
+                if subchild.text() == 'Remove Envelope':
+                    self._connect(subchild, self._remove_envelope)
 
     def _bind_export_handlers(self):
         """Bind event handlers for export tab."""
         w = self.export_w
-        w['select_all_btn'].config(command=self._select_all_effects)
-        w['deselect_all_btn'].config(command=self._deselect_all_effects)
-        w['export_btn'].config(command=self._export_to_moshpro)
+        self._connect(w['select_all_btn'], self._select_all_effects)
+        self._connect(w['deselect_all_btn'], self._deselect_all_effects)
+        self._connect(w['export_btn'], self._export_to_moshpro)
 
     def _load_moshpro_effects(self) -> Dict[str, MoshProEffect]:
         """Load all available MoshPro effects."""
@@ -146,7 +164,10 @@ class EffectsConfigGUI:
             for folder in self.config_path.iterdir():
                 if folder.is_dir() and not folder.name.startswith(("_", ".")):
                     configs.append(folder.name)
-        self.config_combo['values'] = sorted(configs)
+        current = self.config_combo.currentText()
+        self.config_combo.clear()
+        self.config_combo.addItems(sorted(configs))
+        self.config_combo.setEditText(current)  # like Tk: new values keep the entry text
 
     def _on_config_selected(self, event=None):
         """Load selected configuration."""
@@ -157,49 +178,55 @@ class EffectsConfigGUI:
             config_data = ConfigLoader.load_visual_effects_config(config_name)
             self._display_config(config_data)
         except Exception as e:
-            messagebox.showerror("Error", f"Failed to load config: {e}")
+            QMessageBox.critical(self.root, "Error", f"Failed to load config: {e}")
 
     def _display_config(self, config_data: Dict[str, Any]):
         """Display configuration in the UI."""
         # Display mappings
         w = self.mappings_w
-        w['mappings_list'].delete(0, tk.END)
+        w['mappings_list'].clear()
         for tier, tier_config in config_data.items():
             if tier.startswith("__") or not isinstance(tier_config, dict):
                 continue
             for mapping in tier_config.get("data", []):
                 if isinstance(mapping, AudioDataMapping):
-                    w['mappings_list'].insert(tk.END, f"{mapping.analysis_field}")
+                    w['mappings_list'].addItem(f"{mapping.analysis_field}")
 
         # Display envelopes
         w = self.envelopes_w
-        w['envelopes_list'].delete(0, tk.END)
+        w['envelopes_list'].clear()
         for envelope in config_data.get("__envelopes__", []):
             if isinstance(envelope, EventEnvelope):
-                w['envelopes_list'].insert(
-                    tk.END,
+                w['envelopes_list'].addItem(
                     f"{envelope.event_type} → {envelope.effect.effect_name} ({envelope.duration_ms}ms)"
                 )
 
     def _create_new_config(self):
         """Create a new configuration."""
-        dialog = tk.Toplevel(self.root)
-        dialog.title("New Configuration")
-        dialog.geometry("300x100")
+        dialog = QDialog(self.root)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.setWindowTitle("New Configuration")
+        self._new_config_dialog = dialog  # non-modal, like the Tk Toplevel
 
-        ttk.Label(dialog, text="Config Name:").pack(padx=10, pady=5)
-        name_var = tk.StringVar()
-        ttk.Entry(dialog, textvariable=name_var, width=30).pack(padx=10, pady=5)
+        name_entry = QLineEdit()
+        set_char_width(name_entry, 30)
+        create_btn = QPushButton("Create")
+        center = Qt.AlignmentFlag.AlignHCenter
+        layout = vbox(margins=SPACE_MD, spacing=SPACE_XS, parent=dialog)
+        layout.addWidget(QLabel("Config Name:"), 0, center)
+        layout.addWidget(name_entry, 0, center)
+        layout.addSpacing(SPACE_XS)
+        layout.addWidget(create_btn, 0, center)
 
         def create():
-            name = name_var.get().strip()
+            name = name_entry.text().strip()
             if not name:
-                messagebox.showwarning("Error", "Config name cannot be empty")
+                QMessageBox.warning(self.root, "Error", "Config name cannot be empty")
                 return
 
             config_dir = self.config_path / name
             if config_dir.exists():
-                messagebox.showwarning("Error", "Config already exists")
+                QMessageBox.warning(self.root, "Error", "Config already exists")
                 return
 
             config_dir.mkdir(parents=True, exist_ok=True)
@@ -209,73 +236,76 @@ class EffectsConfigGUI:
                 tier_file = config_dir / f"{tier}.py"
                 tier_file.write_text(f'"""{tier} features configuration."""\n\nMAPPINGS = []\nEVENT_ENVELOPES = []\nTRIGGERS = []\n')
 
-            messagebox.showinfo("Success", f"Config '{name}' created")
+            QMessageBox.information(self.root, "Success", f"Config '{name}' created")
             self._load_config_list()
             self.current_config_name.set(name)
             self._on_config_selected()
-            dialog.destroy()
+            dialog.close()
 
-        ttk.Button(dialog, text="Create", command=create).pack(padx=10, pady=10)
+        self._connect(create_btn, create)
+        dialog.show()
 
     def _delete_config(self):
         """Delete selected configuration."""
         config_name = self.current_config_name.get()
         if not config_name:
-            messagebox.showwarning("Error", "No config selected")
+            QMessageBox.warning(self.root, "Error", "No config selected")
             return
 
-        if messagebox.askyesno("Confirm", f"Delete '{config_name}'?"):
+        if _ask_yes_no(self.root, "Confirm", f"Delete '{config_name}'?"):
             config_dir = self.config_path / config_name
             shutil.rmtree(config_dir)
             self._load_config_list()
-            messagebox.showinfo("Success", "Config deleted")
+            QMessageBox.information(self.root, "Success", "Config deleted")
 
     def _on_feature_selected(self, event=None):
         """Handle feature selection."""
         w = self.mappings_w
-        selection = w['features_tree'].selection()
+        selection = w['features_tree'].selectedItems()
         if selection:
-            values = w['features_tree'].item(selection[0], 'values')
-            if values:
-                w['selected_feature_label'].config(text=values[0])
+            value = selection[0].data(0, VALUE_ROLE)
+            if value:
+                w['selected_feature_label'].setText(value)
 
     def _add_mapping_effect(self):
         """Add an effect to the current mapping."""
-        effect_name = simpledialog.askstring("Add Effect", "Enter effect name:", parent=self.root)
-        if effect_name and effect_name in self.moshpro_effects:
-            self.mappings_w['mapping_effects_tree'].insert("", tk.END, text=effect_name)
+        effect_name, ok = QInputDialog.getText(self.root, "Add Effect", "Enter effect name:")
+        if ok and effect_name and effect_name in self.moshpro_effects:
+            self.mappings_w['mapping_effects_tree'].addTopLevelItem(QTreeWidgetItem([effect_name]))
 
     def _remove_mapping_effect(self):
         """Remove selected effect from mapping."""
         w = self.mappings_w
-        selection = w['mapping_effects_tree'].selection()
+        tree = w['mapping_effects_tree']
+        selection = tree.selectedItems()
         if selection:
-            w['mapping_effects_tree'].delete(selection[0])
+            tree.takeTopLevelItem(tree.indexOfTopLevelItem(selection[0]))
 
     def _save_mapping(self):
         """Save the current mapping configuration to file."""
         w = self.mappings_w
-        feature_name = w['selected_feature_label'].cget("text")
+        feature_name = w['selected_feature_label'].text()
         if feature_name == "(None)":
-            messagebox.showwarning("Error", "No feature selected")
+            QMessageBox.warning(self.root, "Error", "No feature selected")
             return
 
         config_name = self.current_config_name.get()
         if not config_name:
-            messagebox.showwarning("Error", "No config selected")
+            QMessageBox.warning(self.root, "Error", "No config selected")
             return
 
         # Get effects from tree
         effects = []
         effect_names = []
-        for item in w['mapping_effects_tree'].get_children():
-            effect_name = w['mapping_effects_tree'].item(item, 'text')
+        tree = w['mapping_effects_tree']
+        for index in range(tree.topLevelItemCount()):
+            effect_name = tree.topLevelItem(index).text(0)
             if effect_name in self.moshpro_effects:
                 effects.append(self.moshpro_effects[effect_name])
                 effect_names.append(effect_name)
 
         if not effects:
-            messagebox.showwarning("Error", "No effects selected")
+            QMessageBox.warning(self.root, "Error", "No effects selected")
             return
 
         # Create mapping
@@ -302,34 +332,34 @@ class EffectsConfigGUI:
             new_content = ConfigFileOperations.replace_list(file_content, "MAPPINGS", items + [mapping_code])
 
             ConfigFileOperations.write_tier_file(self.config_path, config_name, tier, new_content)
-            messagebox.showinfo("Success", f"Mapping saved for {feature_name}")
+            QMessageBox.information(self.root, "Success", f"Mapping saved for {feature_name}")
 
-            w['mapping_effects_tree'].delete(*w['mapping_effects_tree'].get_children())
+            w['mapping_effects_tree'].clear()
             w['mapping_min_val'].set(0.0)
             w['mapping_max_val'].set(1.0)
             w['mapping_threshold'].set("")
             w['mapping_randomness'].set(0.0)
-            w['selected_feature_label'].config(text="(None)")
+            w['selected_feature_label'].setText("(None)")
             self._on_config_selected()
         except Exception as e:
             logger.exception(f"Error saving mapping: {e}")
-            messagebox.showerror("Error", f"Failed to save mapping: {e}")
+            QMessageBox.critical(self.root, "Error", f"Failed to save mapping: {e}")
 
     def _remove_mapping(self):
         """Remove selected mapping."""
         w = self.mappings_w
-        selection = w['mappings_list'].curselection()
+        selection = [index.row() for index in w['mappings_list'].selectedIndexes()]
         if not selection:
-            messagebox.showwarning("Error", "No mapping selected")
+            QMessageBox.warning(self.root, "Error", "No mapping selected")
             return
 
         config_name = self.current_config_name.get()
         if not config_name:
-            messagebox.showwarning("Error", "No config selected")
+            QMessageBox.warning(self.root, "Error", "No config selected")
             return
 
         try:
-            feature_name = w['mappings_list'].get(selection[0]).strip()
+            feature_name = w['mappings_list'].item(selection[0]).text().strip()
             tier = ConfigCodeGenerator.get_tier_from_feature(feature_name)
             file_content = ConfigFileOperations.read_tier_file(self.config_path, config_name, tier)
             _, items, _ = ConfigFileOperations.parse_list_content(file_content, "MAPPINGS")
@@ -337,37 +367,37 @@ class EffectsConfigGUI:
             new_content = ConfigFileOperations.replace_list(file_content, "MAPPINGS", filtered_items)
 
             ConfigFileOperations.write_tier_file(self.config_path, config_name, tier, new_content)
-            messagebox.showinfo("Success", f"Mapping removed for {feature_name}")
+            QMessageBox.information(self.root, "Success", f"Mapping removed for {feature_name}")
             self._on_config_selected()
         except Exception as e:
             logger.exception(f"Error removing mapping: {e}")
-            messagebox.showerror("Error", f"Failed to remove mapping: {e}")
+            QMessageBox.critical(self.root, "Error", f"Failed to remove mapping: {e}")
 
     def _on_event_selected(self, event=None):
         """Handle event selection."""
         w = self.envelopes_w
-        selection = w['events_tree'].selection()
+        selection = w['events_tree'].selectedItems()
         if selection:
-            values = w['events_tree'].item(selection[0], 'values')
-            if values:
-                w['selected_event_label'].config(text=values[0])
+            value = selection[0].data(0, VALUE_ROLE)
+            if value:
+                w['selected_event_label'].setText(value)
 
     def _save_envelope(self):
         """Save the current envelope configuration to file."""
         w = self.envelopes_w
-        event_type = w['selected_event_label'].cget("text")
+        event_type = w['selected_event_label'].text()
         if event_type == "(None)":
-            messagebox.showwarning("Error", "No event selected")
+            QMessageBox.warning(self.root, "Error", "No event selected")
             return
 
         effect_name = w['envelope_effect_var'].get()
         if not effect_name or effect_name not in self.moshpro_effects:
-            messagebox.showwarning("Error", "No valid effect selected")
+            QMessageBox.warning(self.root, "Error", "No valid effect selected")
             return
 
         config_name = self.current_config_name.get()
         if not config_name:
-            messagebox.showwarning("Error", "No config selected")
+            QMessageBox.warning(self.root, "Error", "No config selected")
             return
 
         try:
@@ -387,36 +417,36 @@ class EffectsConfigGUI:
             new_content = ConfigFileOperations.replace_list(file_content, "EVENT_ENVELOPES", items + [envelope_code])
 
             ConfigFileOperations.write_tier_file(self.config_path, config_name, tier, new_content)
-            messagebox.showinfo("Success", f"Envelope saved for {event_type} event")
+            QMessageBox.information(self.root, "Success", f"Envelope saved for {event_type} event")
 
             w['envelope_effect_var'].set("")
             w['envelope_min_val'].set(0)
             w['envelope_max_val'].set(127)
             w['envelope_duration'].set(100.0)
-            w['selected_event_label'].config(text="(None)")
+            w['selected_event_label'].setText("(None)")
             self._on_config_selected()
         except Exception as e:
             logger.exception(f"Error saving envelope: {e}")
-            messagebox.showerror("Error", f"Failed to save envelope: {e}")
+            QMessageBox.critical(self.root, "Error", f"Failed to save envelope: {e}")
 
     def _remove_envelope(self):
         """Remove selected envelope."""
         w = self.envelopes_w
-        selection = w['envelopes_list'].curselection()
+        selection = [index.row() for index in w['envelopes_list'].selectedIndexes()]
         if not selection:
-            messagebox.showwarning("Error", "No envelope selected")
+            QMessageBox.warning(self.root, "Error", "No envelope selected")
             return
 
         config_name = self.current_config_name.get()
         if not config_name:
-            messagebox.showwarning("Error", "No config selected")
+            QMessageBox.warning(self.root, "Error", "No config selected")
             return
 
         try:
-            selected_text = w['envelopes_list'].get(selection[0])
+            selected_text = w['envelopes_list'].item(selection[0]).text()
             parts = selected_text.split(" → ")
             if len(parts) < 2:
-                messagebox.showwarning("Error", "Could not parse envelope")
+                QMessageBox.warning(self.root, "Error", "Could not parse envelope")
                 return
 
             event_type = parts[0].strip()
@@ -435,13 +465,13 @@ class EffectsConfigGUI:
                     removed = True
                     break
             if not removed:
-                messagebox.showwarning("Error", "Envelope not found in config files")
+                QMessageBox.warning(self.root, "Error", "Envelope not found in config files")
                 return
-            messagebox.showinfo("Success", "Envelope removed")
+            QMessageBox.information(self.root, "Success", "Envelope removed")
             self._on_config_selected()
         except Exception as e:
             logger.exception(f"Error removing envelope: {e}")
-            messagebox.showerror("Error", f"Failed to remove envelope: {e}")
+            QMessageBox.critical(self.root, "Error", f"Failed to remove envelope: {e}")
 
     def _on_mapping_selected(self, event=None):
         """Handle mapping selection."""
@@ -468,12 +498,12 @@ class EffectsConfigGUI:
         w = self.export_w
         config_name = self.current_config_name.get()
         if not config_name:
-            messagebox.showwarning("Error", "No configuration selected")
+            QMessageBox.warning(self.root, "Error", "No configuration selected")
             return
 
         selected_effects = [name for name, var in w['export_effects_vars'].items() if var.get()]
         if not selected_effects:
-            messagebox.showwarning("Error", "Please select at least one effect to export")
+            QMessageBox.warning(self.root, "Error", "Please select at least one effect to export")
             return
 
         output_filename = w['export_filename_var'].get().strip() or config_name
@@ -485,30 +515,47 @@ class EffectsConfigGUI:
                 output_filename=output_filename
             )
 
-            w['export_status_label'].config(text=f"✓ Exported to: {export_path.name}", foreground="green")
-            messagebox.showinfo(
+            _set_status(w['export_status_label'], f"✓ Exported to: {export_path.name}", SUCCESS)
+            QMessageBox.information(
+                self.root,
                 "Export Successful",
                 f"Preset exported successfully!\n\nFile: {export_path}\n\n"
                 f"Saved {len(selected_effects)} effects to your MoshPro presets.\n"
                 f"You can now import this preset in MoshPro."
             )
         except FileNotFoundError as e:
-            w['export_status_label'].config(text="Export failed - directory not found", foreground="red")
-            messagebox.showerror("Export Error", f"MoshPro presets directory not found:\n{e}")
+            _set_status(w['export_status_label'], "Export failed - directory not found", DANGER)
+            QMessageBox.critical(self.root, "Export Error", f"MoshPro presets directory not found:\n{e}")
         except ValueError as e:
-            w['export_status_label'].config(text="Export failed - invalid effects", foreground="red")
-            messagebox.showerror("Export Error", f"Invalid effects selected:\n{e}")
+            _set_status(w['export_status_label'], "Export failed - invalid effects", DANGER)
+            QMessageBox.critical(self.root, "Export Error", f"Invalid effects selected:\n{e}")
         except Exception as e:
-            w['export_status_label'].config(text=f"Export failed: {str(e)}", foreground="red")
+            _set_status(w['export_status_label'], f"Export failed: {str(e)}", DANGER)
             logger.exception("Error exporting to MoshPro")
-            messagebox.showerror("Export Error", f"Failed to export preset:\n{e}")
+            QMessageBox.critical(self.root, "Export Error", f"Failed to export preset:\n{e}")
+
+
+def _set_status(label: QLabel, text: str, colour: str) -> None:
+    label.setText(text)
+    set_text_colour(label, colour)
+
+
+def _ask_yes_no(parent: QWidget, title: str, message: str) -> bool:
+    answer = QMessageBox.question(parent, title, message,
+                                  QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+    return answer == QMessageBox.StandardButton.Yes
 
 
 def launch_effects_config_gui():
     """Launch the effects configuration GUI."""
-    root = tk.Tk()
-    app = EffectsConfigGUI(root)
-    root.mainloop()
+    app = ensure_app()
+    install_excepthook()
+    gui = EffectsConfigGUI()
+    # Free the window on close, while the QApplication still exists (signal lambdas
+    # referencing the GUI would otherwise keep it alive until interpreter exit).
+    gui.shell.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+    gui.shell.show()
+    app.exec()
 
 
 if __name__ == "__main__":

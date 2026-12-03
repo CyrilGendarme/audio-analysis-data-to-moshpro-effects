@@ -20,6 +20,12 @@ from pathlib import Path
 src_path = Path(__file__).parent / "src"
 sys.path.insert(0, str(src_path.parent))
 
+# Shared UI kit lives in the libs/tkinter-ui-kit git submodule. Make it importable
+# even when it was not pip-installed (pip install -e libs/tkinter-ui-kit).
+_UI_KIT_DIR = Path(__file__).resolve().parent / "libs" / "tkinter-ui-kit"
+if _UI_KIT_DIR.is_dir() and str(_UI_KIT_DIR) not in sys.path:
+    sys.path.insert(0, str(_UI_KIT_DIR))
+
 from src.gui.effects_config import launch_effects_config_gui
 
 

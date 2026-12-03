@@ -5,9 +5,16 @@ Contains methods for building UI tabs and widget layouts.
 """
 
 import logging
-import tkinter as tk
-from tkinter import ttk
 from typing import Dict, Optional
+
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import (QCheckBox, QComboBox, QFrame, QGroupBox, QHBoxLayout,
+                             QLabel, QLineEdit, QListWidget, QPushButton, QSpinBox,
+                             QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+from qt_ui_kit import ScrollableFrame, set_role
+from qt_ui_kit.theme import ACCENT_TEXT, FG_DIM, SPACE_MD, SPACE_SM, SPACE_XS
+
+from .qt_support import WidgetVar, set_char_width, set_text_colour
 
 from ..config import MoshProPresetExporter
 from ..types import MoshProEffect
@@ -59,102 +66,164 @@ AUDIO_FEATURES = {
 }
 
 
+# Item data role holding a tree row's hidden value (the Tk Treeview `values`).
+VALUE_ROLE = Qt.ItemDataRole.UserRole
+
+_CENTER = Qt.AlignmentFlag.AlignHCenter
+
+
+def _group(title: str) -> tuple:
+    """LabelFrame equivalent: a QGroupBox and its vertical layout."""
+    box = QGroupBox(title)
+    layout = QVBoxLayout(box)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.setSpacing(SPACE_XS)
+    return box, layout
+
+
+def _row(parent_layout: QVBoxLayout, *widgets: QWidget, stretch: bool = True) -> QWidget:
+    """Horizontal row of widgets (left aligned) added to `parent_layout`."""
+    row = QWidget()
+    layout = QHBoxLayout(row)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.setSpacing(SPACE_XS)
+    for widget in widgets:
+        layout.addWidget(widget)
+    if stretch:
+        layout.addStretch(1)
+    parent_layout.addWidget(row)
+    return row
+
+
+def _separator() -> QFrame:
+    line = QFrame()
+    line.setFrameShape(QFrame.Shape.HLine)
+    line.setFixedHeight(1)
+    return line
+
+
+def _float_entry(value) -> tuple:
+    """Entry holding a float (Tk DoubleVar + Entry): get() raises ValueError if not a number."""
+    entry = QLineEdit(str(value))
+    set_char_width(entry, 10)
+    var = WidgetVar(lambda: float(entry.text()), lambda v: entry.setText(str(v)))
+    return entry, var
+
+
+def _int_spinbox(value: int, low: int = 0, high: int = 127) -> tuple:
+    spin = QSpinBox()
+    spin.setRange(low, high)
+    spin.setValue(value)
+    set_char_width(spin, 10)
+    var = WidgetVar(spin.value, lambda v: spin.setValue(int(v)))
+    return spin, var
+
+
+def _tree(header_hidden: bool = True) -> QTreeWidget:
+    """Single-column tree (Tk Treeview showing only the #0 text column)."""
+    tree = QTreeWidget()
+    tree.setColumnCount(1)
+    tree.setHeaderHidden(header_hidden)
+    tree.setRootIsDecorated(True)
+    return tree
+
+
 class MappingsTabBuilder:
     """Builds the continuous mappings configuration tab."""
     
     @staticmethod
-    def build_tab(parent_frame: ttk.Frame, moshpro_effects: Dict[str, MoshProEffect]) -> Dict:
+    def build_tab(parent_frame: QWidget, moshpro_effects: Dict[str, MoshProEffect]) -> Dict:
         """
         Build the mappings tab UI.
         
         Returns dict with references to UI widgets.
         """
         widgets = {}
+        page = QHBoxLayout(parent_frame)
+        page.setContentsMargins(SPACE_SM, SPACE_SM, SPACE_SM, SPACE_SM)
+        page.setSpacing(SPACE_SM)
         
         # Left panel: Available features
-        left_frame = ttk.LabelFrame(parent_frame, text="Audio Features", padding=10)
-        left_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=5, pady=5)
+        left_frame, left = _group("Audio Features")
+        page.addWidget(left_frame, 1)
         
-        ttk.Label(left_frame, text="Select feature to map:").pack()
+        left.addWidget(QLabel("Select feature to map:"), 0, _CENTER)
         
-        features_tree = ttk.Treeview(left_frame, height=20)
-        features_tree.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
+        features_tree = _tree()
+        left.addWidget(features_tree, 1)
         widgets['features_tree'] = features_tree
         
         # Populate feature tree
         for tier, features in AUDIO_FEATURES.items():
-            tier_id = features_tree.insert("", tk.END, text=tier, open=True)
+            tier_item = QTreeWidgetItem(features_tree, [tier])
             for feature_name, feature_desc in features.items():
                 if tier != "EventFeatures":  # Skip event features in mappings
                     full_name = f"{tier.lower().split('features')[0]}.{feature_name}"
-                    features_tree.insert(tier_id, tk.END, text=f"{feature_name}\n  {feature_desc}", 
-                                        values=(full_name,))
+                    item = QTreeWidgetItem(tier_item, [f"{feature_name}\n  {feature_desc}"])
+                    item.setData(0, VALUE_ROLE, full_name)
+            tier_item.setExpanded(True)
         
         # Middle panel: Effect mapping configuration
-        middle_frame = ttk.LabelFrame(parent_frame, text="Configure Mapping", padding=10)
-        middle_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=5, pady=5)
+        middle_frame, middle = _group("Configure Mapping")
+        page.addWidget(middle_frame, 1)
         
-        ttk.Label(middle_frame, text="Selected Feature:").pack()
-        selected_feature_label = ttk.Label(middle_frame, text="(None)", foreground="blue")
-        selected_feature_label.pack()
+        middle.addWidget(QLabel("Selected Feature:"), 0, _CENTER)
+        selected_feature_label = QLabel("(None)")
+        set_text_colour(selected_feature_label, ACCENT_TEXT)
+        middle.addWidget(selected_feature_label, 0, _CENTER)
         widgets['selected_feature_label'] = selected_feature_label
         
-        ttk.Separator(middle_frame, orient=tk.HORIZONTAL).pack(fill=tk.X, pady=10)
+        middle.addSpacing(SPACE_SM)
+        middle.addWidget(_separator())
+        middle.addSpacing(SPACE_SM)
         
         # Audio value range
-        ttk.Label(middle_frame, text="Audio Value Range:").pack()
-        range_frame = ttk.Frame(middle_frame)
-        range_frame.pack(fill=tk.X, padx=5, pady=5)
-        
-        ttk.Label(range_frame, text="Min:").pack(side=tk.LEFT)
-        mapping_min_val = tk.DoubleVar(value=0.0)
-        ttk.Entry(range_frame, textvariable=mapping_min_val, width=10).pack(side=tk.LEFT, padx=5)
+        middle.addWidget(QLabel("Audio Value Range:"), 0, _CENTER)
+        min_entry, mapping_min_val = _float_entry(0.0)
+        max_entry, mapping_max_val = _float_entry(1.0)
+        _row(middle, QLabel("Min:"), min_entry, QLabel("Max:"), max_entry)
         widgets['mapping_min_val'] = mapping_min_val
-        
-        ttk.Label(range_frame, text="Max:").pack(side=tk.LEFT)
-        mapping_max_val = tk.DoubleVar(value=1.0)
-        ttk.Entry(range_frame, textvariable=mapping_max_val, width=10).pack(side=tk.LEFT, padx=5)
         widgets['mapping_max_val'] = mapping_max_val
         
         # Threshold
-        ttk.Label(middle_frame, text="Threshold (optional):").pack()
-        mapping_threshold = tk.DoubleVar()
-        ttk.Entry(middle_frame, textvariable=mapping_threshold, width=10).pack(padx=5, pady=5)
+        middle.addWidget(QLabel("Threshold (optional):"), 0, _CENTER)
+        threshold_entry, mapping_threshold = _float_entry(0.0)
+        middle.addWidget(threshold_entry, 0, _CENTER)
         widgets['mapping_threshold'] = mapping_threshold
         
         # Randomness
-        ttk.Label(middle_frame, text="Randomness (0-1):").pack()
-        mapping_randomness = tk.DoubleVar(value=0.0)
-        ttk.Entry(middle_frame, textvariable=mapping_randomness, width=10).pack(padx=5, pady=5)
+        middle.addWidget(QLabel("Randomness (0-1):"), 0, _CENTER)
+        randomness_entry, mapping_randomness = _float_entry(0.0)
+        middle.addWidget(randomness_entry, 0, _CENTER)
         widgets['mapping_randomness'] = mapping_randomness
         
         # Effects selection
-        ttk.Separator(middle_frame, orient=tk.HORIZONTAL).pack(fill=tk.X, pady=10)
-        ttk.Label(middle_frame, text="Associated Effects:").pack()
+        middle.addSpacing(SPACE_SM)
+        middle.addWidget(_separator())
+        middle.addSpacing(SPACE_SM)
+        middle.addWidget(QLabel("Associated Effects:"), 0, _CENTER)
         
-        mapping_effects_tree = ttk.Treeview(middle_frame, height=8)
-        mapping_effects_tree.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
+        mapping_effects_tree = _tree()
+        mapping_effects_tree.setRootIsDecorated(False)
+        middle.addWidget(mapping_effects_tree, 1)
         widgets['mapping_effects_tree'] = mapping_effects_tree
         
-        effects_btn_frame = ttk.Frame(middle_frame)
-        effects_btn_frame.pack(fill=tk.X, padx=5, pady=5)
-        ttk.Button(effects_btn_frame, text="Add Effect").pack(side=tk.LEFT, padx=2)
-        ttk.Button(effects_btn_frame, text="Remove Effect").pack(side=tk.LEFT, padx=2)
+        # Add / Remove Effect sit in their own row (not direct children of the panel)
+        _row(middle, QPushButton("Add Effect"), QPushButton("Remove Effect"))
         
         # Save mapping
-        ttk.Button(middle_frame, text="Save Mapping").pack(pady=10)
+        middle.addSpacing(SPACE_SM)
+        middle.addWidget(QPushButton("Save Mapping", middle_frame), 0, _CENTER)
         
         # Right panel: Existing mappings
-        right_frame = ttk.LabelFrame(parent_frame, text="Saved Mappings", padding=10)
-        right_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=5, pady=5)
+        right_frame, right = _group("Saved Mappings")
+        page.addWidget(right_frame, 1)
         
-        mappings_list = tk.Listbox(right_frame, height=20)
-        mappings_list.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
+        mappings_list = QListWidget()
+        right.addWidget(mappings_list, 1)
         widgets['mappings_list'] = mappings_list
         
-        btn_frame = ttk.Frame(right_frame)
-        btn_frame.pack(fill=tk.X, padx=5, pady=5)
-        ttk.Button(btn_frame, text="Remove Mapping").pack(side=tk.LEFT, padx=2)
+        _row(right, QPushButton("Remove Mapping"))
         
         return widgets
 
@@ -163,84 +232,89 @@ class EnvelopesTabBuilder:
     """Builds the event envelopes configuration tab."""
     
     @staticmethod
-    def build_tab(parent_frame: ttk.Frame, moshpro_effects: Dict[str, MoshProEffect]) -> Dict:
+    def build_tab(parent_frame: QWidget, moshpro_effects: Dict[str, MoshProEffect]) -> Dict:
         """
         Build the envelopes tab UI.
         
         Returns dict with references to UI widgets.
         """
         widgets = {}
+        page = QHBoxLayout(parent_frame)
+        page.setContentsMargins(SPACE_SM, SPACE_SM, SPACE_SM, SPACE_SM)
+        page.setSpacing(SPACE_SM)
         
         # Left panel: Event types
-        left_frame = ttk.LabelFrame(parent_frame, text="Event Types", padding=10)
-        left_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=5, pady=5)
+        left_frame, left = _group("Event Types")
+        page.addWidget(left_frame, 1)
         
-        ttk.Label(left_frame, text="Available Events:").pack()
+        left.addWidget(QLabel("Available Events:"), 0, _CENTER)
         
-        events_tree = ttk.Treeview(left_frame, height=10)
-        events_tree.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
+        events_tree = _tree()
+        left.addWidget(events_tree, 1)
         
-        events_id = events_tree.insert("", tk.END, text="Events", open=True)
-        events_tree.insert(events_id, tk.END, text="onset - Percussive attack", values=("onset",))
-        events_tree.insert(events_id, tk.END, text="beat - Musical beat", values=("beat",))
+        events_item = QTreeWidgetItem(events_tree, ["Events"])
+        for text, value in (("onset - Percussive attack", "onset"), ("beat - Musical beat", "beat")):
+            item = QTreeWidgetItem(events_item, [text])
+            item.setData(0, VALUE_ROLE, value)
+        events_item.setExpanded(True)
         
         widgets['events_tree'] = events_tree
         
         # Middle panel: Envelope configuration
-        middle_frame = ttk.LabelFrame(parent_frame, text="Configure Envelope", padding=10)
-        middle_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=5, pady=5)
+        middle_frame, middle = _group("Configure Envelope")
+        page.addWidget(middle_frame, 1)
         
-        ttk.Label(middle_frame, text="Selected Event:").pack()
-        selected_event_label = ttk.Label(middle_frame, text="(None)", foreground="blue")
-        selected_event_label.pack()
+        middle.addWidget(QLabel("Selected Event:"), 0, _CENTER)
+        selected_event_label = QLabel("(None)")
+        set_text_colour(selected_event_label, ACCENT_TEXT)
+        middle.addWidget(selected_event_label, 0, _CENTER)
         widgets['selected_event_label'] = selected_event_label
         
-        ttk.Separator(middle_frame, orient=tk.HORIZONTAL).pack(fill=tk.X, pady=10)
+        middle.addSpacing(SPACE_SM)
+        middle.addWidget(_separator())
+        middle.addSpacing(SPACE_SM)
         
-        # Effect selection
-        ttk.Label(middle_frame, text="Effect:").pack()
-        envelope_effect_var = tk.StringVar()
-        envelope_effect_combo = ttk.Combobox(middle_frame, textvariable=envelope_effect_var, width=40)
-        envelope_effect_combo['values'] = list(moshpro_effects.keys())
-        envelope_effect_combo.pack(padx=5, pady=5, fill=tk.X)
-        widgets['envelope_effect_var'] = envelope_effect_var
+        # Effect selection (editable, like the Tk combobox)
+        middle.addWidget(QLabel("Effect:"), 0, _CENTER)
+        envelope_effect_combo = QComboBox()
+        envelope_effect_combo.setEditable(True)
+        envelope_effect_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        envelope_effect_combo.addItems(list(moshpro_effects.keys()))
+        envelope_effect_combo.setCurrentIndex(-1)
+        envelope_effect_combo.setEditText("")
+        middle.addWidget(envelope_effect_combo)
+        widgets['envelope_effect_var'] = WidgetVar(envelope_effect_combo.currentText,
+                                                   envelope_effect_combo.setEditText)
         widgets['envelope_effect_combo'] = envelope_effect_combo
         
         # MIDI value range
-        ttk.Label(middle_frame, text="MIDI Value Range:").pack()
-        range_frame = ttk.Frame(middle_frame)
-        range_frame.pack(fill=tk.X, padx=5, pady=5)
-        
-        ttk.Label(range_frame, text="Min:").pack(side=tk.LEFT)
-        envelope_min_val = tk.IntVar(value=0)
-        ttk.Spinbox(range_frame, from_=0, to=127, textvariable=envelope_min_val, width=10).pack(side=tk.LEFT, padx=5)
+        middle.addWidget(QLabel("MIDI Value Range:"), 0, _CENTER)
+        min_spin, envelope_min_val = _int_spinbox(0)
+        max_spin, envelope_max_val = _int_spinbox(127)
+        _row(middle, QLabel("Min:"), min_spin, QLabel("Max:"), max_spin)
         widgets['envelope_min_val'] = envelope_min_val
-        
-        ttk.Label(range_frame, text="Max:").pack(side=tk.LEFT)
-        envelope_max_val = tk.IntVar(value=127)
-        ttk.Spinbox(range_frame, from_=0, to=127, textvariable=envelope_max_val, width=10).pack(side=tk.LEFT, padx=5)
         widgets['envelope_max_val'] = envelope_max_val
         
         # Duration
-        ttk.Label(middle_frame, text="Duration (ms):").pack()
-        envelope_duration = tk.DoubleVar(value=100.0)
-        ttk.Entry(middle_frame, textvariable=envelope_duration, width=10).pack(padx=5, pady=5)
+        middle.addWidget(QLabel("Duration (ms):"), 0, _CENTER)
+        duration_entry, envelope_duration = _float_entry(100.0)
+        middle.addWidget(duration_entry, 0, _CENTER)
         widgets['envelope_duration'] = envelope_duration
         
         # Save envelope
-        ttk.Button(middle_frame, text="Save Envelope").pack(pady=10)
+        middle.addSpacing(SPACE_SM)
+        middle.addWidget(QPushButton("Save Envelope", middle_frame), 0, _CENTER)
+        middle.addStretch(1)
         
         # Right panel: Existing envelopes
-        right_frame = ttk.LabelFrame(parent_frame, text="Saved Envelopes", padding=10)
-        right_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=5, pady=5)
+        right_frame, right = _group("Saved Envelopes")
+        page.addWidget(right_frame, 1)
         
-        envelopes_list = tk.Listbox(right_frame, height=20)
-        envelopes_list.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
+        envelopes_list = QListWidget()
+        right.addWidget(envelopes_list, 1)
         widgets['envelopes_list'] = envelopes_list
         
-        btn_frame = ttk.Frame(right_frame)
-        btn_frame.pack(fill=tk.X, padx=5, pady=5)
-        ttk.Button(btn_frame, text="Remove Envelope").pack(side=tk.LEFT, padx=2)
+        _row(right, QPushButton("Remove Envelope"))
         
         return widgets
 
@@ -249,100 +323,96 @@ class ExportTabBuilder:
     """Builds the export to MoshPro tab."""
     
     @staticmethod
-    def build_tab(parent_frame: ttk.Frame) -> Dict:
+    def build_tab(parent_frame: QWidget) -> Dict:
         """
         Build the export tab UI.
         
         Returns dict with references to UI widgets.
         """
         widgets = {}
+        page = QVBoxLayout(parent_frame)
+        page.setContentsMargins(SPACE_SM, SPACE_SM, SPACE_SM, SPACE_SM)
+        page.setSpacing(SPACE_SM)
         
         # Top info frame
-        info_frame = ttk.LabelFrame(parent_frame, text="Export Information", padding=10)
-        info_frame.pack(side=tk.TOP, fill=tk.X, padx=5, pady=5)
+        info_frame, info = _group("Export Information")
+        page.addWidget(info_frame)
         
         info_text = (
             "Export your visual effects configuration to a MoshPro preset file (.pmpreset).\n"
             "The file will be saved to: C:\\Users\\[User]\\AppData\\Roaming\\Mosh-Pro\\Presets\\Special Configs\\\n"
             "Select which effects to include in your preset:"
         )
-        ttk.Label(info_frame, text=info_text, justify=tk.LEFT).pack()
+        info.addWidget(QLabel(info_text), 0, _CENTER)
         
         # Check MoshPro directory
         if not MoshProPresetExporter.verify_export_path():
             warning_text = "⚠️ Warning: MoshPro presets directory not found. Make sure MoshPro is installed."
-            ttk.Label(info_frame, text=warning_text, foreground="red").pack()
+            warning_label = QLabel(warning_text)
+            set_role(warning_label, "danger")
+            info.addWidget(warning_label, 0, _CENTER)
+        
+        bottom = QHBoxLayout()
+        bottom.setSpacing(SPACE_SM)
+        page.addLayout(bottom, 1)
         
         # Effects selection frame
-        selection_frame = ttk.LabelFrame(parent_frame, text="Select Effects to Export", padding=10)
-        selection_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=5, pady=5)
+        selection_frame, selection = _group("Select Effects to Export")
+        bottom.addWidget(selection_frame, 1)
         
-        ttk.Label(selection_frame, text="Available Effects:").pack()
+        selection.addWidget(QLabel("Available Effects:"), 0, _CENTER)
         
         # Effects list with checkboxes
         export_effects_vars = {}
-        export_effects_frame = ttk.Frame(selection_frame)
-        export_effects_frame.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
+        export_effects_frame = ScrollableFrame(padding=0, spacing=SPACE_XS)
+        selection.addWidget(export_effects_frame, 1)
         
-        scrollbar = ttk.Scrollbar(export_effects_frame)
-        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
-        
-        canvas = tk.Canvas(export_effects_frame, yscrollcommand=scrollbar.set)
-        canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        scrollbar.config(command=canvas.yview)
-        
-        effects_container = ttk.Frame(canvas)
-        canvas.create_window((0, 0), window=effects_container, anchor=tk.NW)
-        widgets['canvas'] = canvas
+        effects_container = export_effects_frame.get_frame()
+        effects_layout = export_effects_frame.get_layout()
+        effects_layout.setContentsMargins(SPACE_MD, SPACE_XS, SPACE_MD, SPACE_XS)
+        # The Tk version exposed the scrolling canvas; the scroll area is its counterpart.
+        widgets['canvas'] = export_effects_frame
         widgets['effects_container'] = effects_container
         
         # Get available effects and create checkboxes
         available_effects = MoshProPresetExporter.get_available_effects()
         for effect_name in available_effects:
-            var = tk.BooleanVar(value=True)  # Default to checked
-            export_effects_vars[effect_name] = var
-            ttk.Checkbutton(
-                effects_container, 
-                text=effect_name, 
-                variable=var
-            ).pack(anchor=tk.W, padx=10, pady=2)
-        
-        # Update canvas scroll region
-        effects_container.update_idletasks()
-        canvas.config(scrollregion=canvas.bbox("all"))
+            check = QCheckBox(effect_name)
+            check.setChecked(True)  # Default to checked
+            export_effects_vars[effect_name] = WidgetVar(check.isChecked, check.setChecked)
+            effects_layout.addWidget(check)
         
         widgets['export_effects_vars'] = export_effects_vars
         
         # Buttons frame
-        buttons_frame = ttk.LabelFrame(parent_frame, text="Export Options", padding=10)
-        buttons_frame.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True, padx=5, pady=5)
+        buttons_frame, buttons = _group("Export Options")
+        bottom.addWidget(buttons_frame, 1)
         
-        ttk.Label(buttons_frame, text="Preset Filename (without .pmpreset):").pack()
-        export_filename_var = tk.StringVar()
-        export_filename_entry = ttk.Entry(buttons_frame, textvariable=export_filename_var, width=30)
-        export_filename_entry.pack(padx=5, pady=5)
-        widgets['export_filename_var'] = export_filename_var
+        buttons.addWidget(QLabel("Preset Filename (without .pmpreset):"), 0, _CENTER)
+        export_filename_entry = QLineEdit()
+        set_char_width(export_filename_entry, 30)
+        buttons.addWidget(export_filename_entry, 0, _CENTER)
+        widgets['export_filename_var'] = WidgetVar(export_filename_entry.text, export_filename_entry.setText)
         widgets['export_filename_entry'] = export_filename_entry
         
         # Select All / Deselect All buttons
-        select_frame = ttk.Frame(buttons_frame)
-        select_frame.pack(fill=tk.X, padx=5, pady=5)
-        select_all_btn = ttk.Button(select_frame, text="Select All")
-        select_all_btn.pack(side=tk.LEFT, padx=2)
+        select_all_btn = QPushButton("Select All")
+        deselect_all_btn = QPushButton("Deselect All")
+        _row(buttons, select_all_btn, deselect_all_btn)
         widgets['select_all_btn'] = select_all_btn
-        
-        deselect_all_btn = ttk.Button(select_frame, text="Deselect All")
-        deselect_all_btn.pack(side=tk.LEFT, padx=2)
         widgets['deselect_all_btn'] = deselect_all_btn
         
         # Export button
-        export_btn = ttk.Button(buttons_frame, text="Export to MoshPro")
-        export_btn.pack(pady=10)
+        buttons.addSpacing(SPACE_SM)
+        export_btn = QPushButton("Export to MoshPro")
+        buttons.addWidget(export_btn, 0, _CENTER)
         widgets['export_btn'] = export_btn
         
         # Status label
-        export_status_label = ttk.Label(buttons_frame, text="Ready to export", foreground="blue")
-        export_status_label.pack(pady=5)
+        export_status_label = QLabel("Ready to export")
+        set_text_colour(export_status_label, FG_DIM)
+        buttons.addWidget(export_status_label, 0, _CENTER)
         widgets['export_status_label'] = export_status_label
+        buttons.addStretch(1)
         
         return widgets

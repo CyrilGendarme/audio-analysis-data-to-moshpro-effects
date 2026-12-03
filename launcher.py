@@ -16,14 +16,31 @@ import subprocess
 import sys
 import tempfile
 import threading
+import traceback
 import uuid
-import tkinter as tk
 import urllib.request
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
+
+# Shared UI kit lives in the libs/tkinter-ui-kit git submodule. Make it importable
+# even when it was not pip-installed (pip install -e libs/tkinter-ui-kit).
+_UI_KIT_DIR = ROOT / "libs" / "tkinter-ui-kit"
+if _UI_KIT_DIR.is_dir() and str(_UI_KIT_DIR) not in sys.path:
+    sys.path.insert(0, str(_UI_KIT_DIR))
+
+from PyQt6.QtCore import Qt  # noqa: E402
+from PyQt6.QtGui import QColor, QTextCharFormat, QTextCursor  # noqa: E402
+from PyQt6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox,  # noqa: E402
+                             QFileDialog, QGridLayout, QGroupBox, QHBoxLayout,
+                             QLabel, QLineEdit, QMainWindow, QMessageBox,
+                             QPushButton, QRadioButton, QSpinBox, QVBoxLayout,
+                             QWidget)
+from qt_ui_kit import LogView, apply_theme, call_later, dim_label, set_variant  # noqa: E402
+from qt_ui_kit.theme import (DANGER, FG_DIM, SPACE_MD, SPACE_SM, SPACE_XS,  # noqa: E402
+                             SUCCESS, WARNING)
+
 from src.app.child_process import bind_to_this_process, child_popen_kwargs  # noqa: E402
 SETTINGS_FILE = ROOT / ".launcher.json"
 NO_WINDOW = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
@@ -46,6 +63,9 @@ DESTINATIONS = {
 
 SCREEN_OFF, SCREEN_WINDOW = "Off", "Preview window (this screen)"
 
+# Log colour for lines from the Pi agent: the kit has no blue/cyan "source" token.
+PI_LOG_COLOUR = "#66CCFF"
+
 DEFAULTS = {
     "scenario": "MoshPro only", "midi": True, "video": False, "lights": False,
     "effects_config": "configA", "tonality_config": "config_1",
@@ -66,6 +86,24 @@ def list_py(path: Path):
     return sorted(f.stem for f in path.glob("*.py") if not f.name.startswith("_")) if path.exists() else []
 
 
+class _Field:
+    """get()/set() access to one setting's widget (stands in for the Tk variable)."""
+
+    def __init__(self, getter, setter):
+        self.get, self.set = getter, setter
+
+
+def _tone(label: QLabel, colour: str):
+    """Colour-only label tone with a theme token (kit roles also change the font)."""
+    label.setStyleSheet(f"color: {colour};")
+
+
+def _chars(widget: QWidget, n: int):
+    """Fixed width of about `n` characters, like the Tk `width=` option."""
+    widget.setFixedWidth(widget.fontMetrics().averageCharWidth() * n + 32)
+    return widget
+
+
 def local_ip() -> str:
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
@@ -75,155 +113,222 @@ def local_ip() -> str:
         return "127.0.0.1"
 
 
-class Launcher:
-    def __init__(self, root: tk.Tk):
-        self.root = root
-        root.title("Audio Analysis → Effects")
-        root.minsize(760, 640)
+class Launcher(QMainWindow):
+    LOG_MAX_LINES = 3000
+
+    def __init__(self):
+        super().__init__()
+        self.root = self  # the main window (was the Tk root)
+        self.setWindowTitle("Audio Analysis → Effects")
+        self.setMinimumSize(760, 640)
         self.proc = None
         self.agent = None
         self.stop_file = str(Path(tempfile.gettempdir()) / f"audio-effects-stop-{uuid.uuid4().hex}")
         self.log_queue = queue.Queue()
         self.vars = {}
-        settings = {**DEFAULTS, **self._load_settings()}
-        for key, value in settings.items():
-            self.vars[key] = (tk.BooleanVar if isinstance(DEFAULTS.get(key), bool) else tk.StringVar)(value=value)
+        self._settings = {**DEFAULTS, **self._load_settings()}
         self._applying_scenario = False
         self._build()
         self._on_scenario()
         self._refresh_visibility()
-        self.root.after(100, self._drain_log)
-        self.root.after(500, self._check_api)
-        root.protocol("WM_DELETE_WINDOW", self._on_close)
+        call_later(100, self._drain_log)
+        call_later(500, self._check_api)
 
     # ------------------------------------------------------------------ UI
 
+    def _line_edit(self, key, width):
+        entry = _chars(QLineEdit(str(self._settings[key])), width)
+        self.vars[key] = _Field(entry.text, lambda v: entry.setText(str(v)))
+        return entry
+
+    def _combobox(self, key, values, width, editable=True):
+        combo = QComboBox()
+        combo.setEditable(editable)
+        if editable:
+            combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        combo.addItems(values)
+        _chars(combo, width)
+        if editable:
+            setter = combo.setEditText
+        else:
+            def setter(v, combo=combo):
+                index = combo.findText(str(v))
+                if index < 0:  # a readonly Tk combobox could still show any value
+                    combo.addItem(str(v))
+                    index = combo.count() - 1
+                combo.setCurrentIndex(index)
+        self.vars[key] = _Field(combo.currentText, setter)
+        setter(str(self._settings[key]))
+        return combo
+
+    def _checkbox(self, key, text):
+        box = QCheckBox(text)
+        box.setChecked(bool(self._settings[key]))
+        self.vars[key] = _Field(box.isChecked, lambda v: box.setChecked(bool(v)))
+        return box
+
+    @staticmethod
+    def _hrow(*widgets, spacing=SPACE_XS):
+        row = QHBoxLayout()
+        row.setSpacing(spacing)
+        for widget in widgets:
+            if isinstance(widget, int):
+                row.addSpacing(widget)
+            else:
+                row.addWidget(widget)
+        row.addStretch(1)
+        return row
+
+    @staticmethod
+    def _grid(box):
+        grid = QGridLayout(box)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(SPACE_MD)
+        grid.setVerticalSpacing(SPACE_XS)
+        return grid
+
     def _build(self):
-        pad = {"padx": 8, "pady": 4}
-        main = ttk.Frame(self.root, padding=10)
-        main.pack(fill="both", expand=True)
+        central = QWidget()
+        self.setCentralWidget(central)
+        main = QVBoxLayout(central)
+        main.setContentsMargins(SPACE_MD + SPACE_SM, SPACE_MD, SPACE_MD + SPACE_SM, SPACE_MD)
+        main.setSpacing(SPACE_SM)
 
         # Scenario
-        box = ttk.LabelFrame(main, text="Scenario")
-        box.pack(fill="x", **pad)
-        row = ttk.Frame(box)
-        row.pack(fill="x", padx=6, pady=4)
+        box = QGroupBox("Scenario")
+        main.addWidget(box)
+        layout = QVBoxLayout(box)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self._scenario_group = QButtonGroup(box)
+        self._scenario_buttons = {}
+        radios = []
         for name in list(SCENARIOS) + [CUSTOM]:
-            ttk.Radiobutton(row, text=name, value=name, variable=self.vars["scenario"],
-                            command=self._on_scenario).pack(side="left", padx=4)
-        row = ttk.Frame(box)
-        row.pack(fill="x", padx=6, pady=(0, 6))
+            radio = QRadioButton(name)
+            self._scenario_group.addButton(radio)
+            self._scenario_buttons[name] = radio
+            radios.append(radio)
+        layout.addLayout(self._hrow(*radios, spacing=SPACE_MD))
+
+        def get_scenario():
+            return next((n for n, b in self._scenario_buttons.items() if b.isChecked()), "")
+
+        def set_scenario(name):
+            if name in self._scenario_buttons:
+                self._scenario_buttons[name].setChecked(True)
+
+        self.vars["scenario"] = _Field(get_scenario, set_scenario)
+        set_scenario(self._settings["scenario"])
+        self._scenario_group.buttonClicked.connect(lambda _b: self._on_scenario())  # user clicks only
+        outputs = []
         for key, label in (("midi", "MoshPro (MIDI)"), ("video", "Video"), ("lights", "LED lights")):
-            ttk.Checkbutton(row, text=label, variable=self.vars[key], command=self._on_output_toggle).pack(side="left", padx=6)
+            check = self._checkbox(key, label)
+            check.clicked.connect(lambda _checked=False: self._on_output_toggle())  # user clicks only
+            outputs.append(check)
+        layout.addLayout(self._hrow(*outputs, spacing=SPACE_MD))
 
         # General
-        box = ttk.LabelFrame(main, text="Mappings & analysis app")
-        box.pack(fill="x", **pad)
-        grid = ttk.Frame(box)
-        grid.pack(fill="x", padx=6, pady=4)
+        box = QGroupBox("Mappings && analysis app")  # "&&": a single "&" is a Qt mnemonic
+        main.addWidget(box)
+        grid = self._grid(box)
         self._combo(grid, 0, "Effects config", "effects_config", list_dirs(ROOT / "visual_effects_configs"))
         self._combo(grid, 1, "Tonality config", "tonality_config", list_py(ROOT / "tonality_configs"))
-        ttk.Label(grid, text="Analysis API").grid(row=2, column=0, sticky="w")
-        api = ttk.Frame(grid)
-        api.grid(row=2, column=1, sticky="w")
-        ttk.Entry(api, textvariable=self.vars["api_host"], width=16).pack(side="left")
-        ttk.Label(api, text=":").pack(side="left")
-        ttk.Entry(api, textvariable=self.vars["api_port"], width=6).pack(side="left")
-        self.api_status = ttk.Label(api, text="●  checking…", foreground="gray")
-        self.api_status.pack(side="left", padx=10)
+        grid.addWidget(QLabel("Analysis API"), 2, 0)
+        self.api_status = QLabel("●  checking…")
+        _tone(self.api_status, FG_DIM)
+        api = self._hrow(self._line_edit("api_host", 16), QLabel(":"), self._line_edit("api_port", 6))
+        api.insertSpacing(3, SPACE_MD)
+        api.insertWidget(4, self.api_status)
+        grid.addLayout(api, 2, 1)
+        grid.setColumnStretch(1, 1)
 
         # Video
-        self.video_box = box = ttk.LabelFrame(main, text="Video")
-        grid = ttk.Frame(box)
-        grid.pack(fill="x", padx=6, pady=4)
-        ttk.Label(grid, text="Source").grid(row=0, column=0, sticky="w")
-        src = ttk.Frame(grid)
-        src.grid(row=0, column=1, sticky="w")
-        ttk.Combobox(src, textvariable=self.vars["video_source"], values=["plasma", "gradient", "image"],
-                     state="readonly", width=10).pack(side="left")
-        ttk.Entry(src, textvariable=self.vars["video_image"], width=38).pack(side="left", padx=4)
-        ttk.Button(src, text="Browse…", command=self._pick_image).pack(side="left")
+        self.video_box = box = QGroupBox("Video")
+        main.addWidget(box)
+        grid = self._grid(box)
+        grid.setColumnStretch(1, 1)
+        grid.addWidget(QLabel("Source"), 0, 0)
+        browse = QPushButton("Browse…")
+        browse.clicked.connect(lambda _checked=False: self._pick_image())
+        grid.addLayout(self._hrow(self._combobox("video_source", ["plasma", "gradient", "image"], 10, editable=False),
+                                  self._line_edit("video_image", 38), browse), 0, 1)
         self._combo(grid, 1, "Renderer", "video_renderer", ["auto", "gpu", "cpu"], width=10)
-        sizes = ttk.Frame(grid)
-        ttk.Label(grid, text="Size / fps").grid(row=2, column=0, sticky="w")
-        sizes.grid(row=2, column=1, sticky="w")
-        ttk.Combobox(sizes, textvariable=self.vars["video_size"], width=11,
-                     values=["auto", "1280x720", "1920x1080", "2560x1440", "3840x2160"]).pack(side="left")
-        ttk.Combobox(sizes, textvariable=self.vars["video_fps"], width=6, values=["auto", "30", "50", "60"]).pack(side="left", padx=4)
-        ttk.Label(sizes, text="(auto: GPU 1080p60, CPU 720p30)", foreground="gray").pack(side="left", padx=6)
-        ttk.Label(grid, text="Destination").grid(row=3, column=0, sticky="w")
-        dest = ttk.Frame(grid)
-        dest.grid(row=3, column=1, sticky="w")
-        ttk.Combobox(dest, textvariable=self.vars["video_destination"], values=list(DESTINATIONS),
-                     state="readonly", width=40).pack(side="left")
-        ttk.Entry(dest, textvariable=self.vars["video_target"], width=26).pack(side="left", padx=4)
-        ttk.Button(dest, text="…", width=3, command=self._pick_record_file).pack(side="left")
-        self.video_hint = ttk.Label(grid, text="", foreground="#2a6")
-        self.video_hint.grid(row=4, column=1, sticky="w")
-        ttk.Label(grid, text="Show on screen").grid(row=5, column=0, sticky="w")
-        screen = ttk.Frame(grid)
-        screen.grid(row=5, column=1, sticky="w")
-        self.screen_combo = ttk.Combobox(screen, textvariable=self.vars["video_screen"], state="readonly", width=40)
-        self.screen_combo.pack(side="left")
-        ttk.Button(screen, text="↻", width=3, command=self._refresh_screens).pack(side="left", padx=4)
-        ttk.Checkbutton(screen, text="Fullscreen on displays", variable=self.vars["video_screen_fullscreen"]).pack(side="left", padx=4)
-        ttk.Label(grid, text="HDMI / USB-C / projector screens appear as Display 2, 3… (↻ after plugging one in)."
-                  "  In the video window: F = fullscreen, Esc = windowed.", foreground="gray").grid(
-            row=6, column=1, sticky="w")
+        grid.addWidget(QLabel("Size / fps"), 2, 0)
+        grid.addLayout(self._hrow(
+            self._combobox("video_size", ["auto", "1280x720", "1920x1080", "2560x1440", "3840x2160"], 11),
+            self._combobox("video_fps", ["auto", "30", "50", "60"], 6),
+            dim_label("(auto: GPU 1080p60, CPU 720p30)")), 2, 1)
+        grid.addWidget(QLabel("Destination"), 3, 0)
+        destination = self._combobox("video_destination", list(DESTINATIONS), 40, editable=False)
+        target = self._line_edit("video_target", 26)
+        pick = _chars(QPushButton("…"), 3)
+        pick.clicked.connect(lambda _checked=False: self._pick_record_file())
+        grid.addLayout(self._hrow(destination, target, pick), 3, 1)
+        self.video_hint = QLabel("")
+        _tone(self.video_hint, SUCCESS)
+        grid.addWidget(self.video_hint, 4, 1)
+        grid.addWidget(QLabel("Show on screen"), 5, 0)
+        self.screen_combo = self._combobox("video_screen", [], 40, editable=False)
+        refresh = _chars(QPushButton("↻"), 3)
+        refresh.clicked.connect(lambda _checked=False: self._refresh_screens())
+        grid.addLayout(self._hrow(self.screen_combo, refresh,
+                                  self._checkbox("video_screen_fullscreen", "Fullscreen on displays")), 5, 1)
+        screens_help = dim_label("HDMI / USB-C / projector screens appear as Display 2, 3… (↻ after plugging one in)."
+                                 "  In the video window: F = fullscreen, Esc = windowed.")
+        screens_help.setWordWrap(True)
+        grid.addWidget(screens_help, 6, 1)
         self._refresh_screens()
-        for key in ("video_destination", "video_target"):
-            self.vars[key].trace_add("write", lambda *_: self._update_hint())
+        destination.currentTextChanged.connect(lambda *_: self._update_hint())
+        target.textChanged.connect(lambda *_: self._update_hint())
 
         # Lights
-        self.lights_box = box = ttk.LabelFrame(main, text="LED lights (Raspberry Pi)")
-        grid = ttk.Frame(box)
-        grid.pack(fill="x", padx=6, pady=4)
-        ttk.Label(grid, text="Pi address").grid(row=0, column=0, sticky="w")
-        ttk.Entry(grid, textvariable=self.vars["lights_host"], width=18).grid(row=0, column=1, sticky="w")
-        ttk.Label(grid, text="LEDs").grid(row=0, column=2, sticky="w", padx=(12, 4))
-        ttk.Spinbox(grid, textvariable=self.vars["lights_count"], from_=1, to=2000, width=6).grid(row=0, column=3, sticky="w")
-        ttk.Checkbutton(grid, text="Simulate the Pi on this PC (no hardware)",
-                        variable=self.vars["lights_simulate"]).grid(row=0, column=4, sticky="w", padx=12)
+        self.lights_box = box = QGroupBox("LED lights (Raspberry Pi)")
+        main.addWidget(box)
+        grid = self._grid(box)
+        count = _chars(QSpinBox(), 6)
+        count.setRange(1, 2000)
+        try:
+            count.setValue(int(self._settings["lights_count"]))
+        except (TypeError, ValueError):
+            count.setValue(int(DEFAULTS["lights_count"]))
+        self.vars["lights_count"] = _Field(lambda: str(count.value()), lambda v: count.setValue(int(v)))
+        grid.addLayout(self._hrow(QLabel("Pi address"), self._line_edit("lights_host", 18), SPACE_MD,
+                                  QLabel("LEDs"), count, SPACE_MD,
+                                  self._checkbox("lights_simulate", "Simulate the Pi on this PC (no hardware)")), 0, 0)
 
         # Buttons
-        self.buttons = row = ttk.Frame(main)
-        self.start_btn = ttk.Button(row, text="▶  Start", command=self.start)
-        self.start_btn.pack(side="left")
-        self.stop_btn = ttk.Button(row, text="■  Stop", command=self.stop, state="disabled")
-        self.stop_btn.pack(side="left", padx=6)
-        self.preview_btn = ttk.Button(row, text="Preview video", command=self.preview)
-        self.preview_btn.pack(side="left", padx=6)
-        self.status = ttk.Label(row, text="Stopped", foreground="gray")
-        self.status.pack(side="right")
+        self.buttons = QWidget()
+        row = QHBoxLayout(self.buttons)
+        row.setContentsMargins(0, SPACE_XS, 0, SPACE_XS)
+        row.setSpacing(SPACE_SM)
+        self.start_btn = QPushButton("▶  Start")
+        set_variant(self.start_btn, "accent")
+        self.start_btn.clicked.connect(lambda _checked=False: self.start())
+        self.stop_btn = QPushButton("■  Stop")
+        self.stop_btn.setEnabled(False)
+        self.stop_btn.clicked.connect(lambda _checked=False: self.stop())
+        self.preview_btn = QPushButton("Preview video")
+        self.preview_btn.clicked.connect(lambda _checked=False: self.preview())
+        self.status = QLabel("Stopped")
+        _tone(self.status, FG_DIM)
+        for widget in (self.start_btn, self.stop_btn, self.preview_btn):
+            row.addWidget(widget)
+        row.addStretch(1)
+        row.addWidget(self.status)
+        main.addWidget(self.buttons)
 
-        # Log
-        self.log_frame = frame = ttk.Frame(main)
-        self.log = tk.Text(frame, height=14, wrap="none", font=("Consolas", 9), state="disabled",
-                           background="#111", foreground="#ddd")
-        scroll = ttk.Scrollbar(frame, command=self.log.yview)
-        self.log.configure(yscrollcommand=scroll.set)
-        self.log.pack(side="left", fill="both", expand=True)
-        scroll.pack(side="right", fill="y")
-        self.log.tag_configure("error", foreground="#f66")
-        self.log.tag_configure("warning", foreground="#fb3")
-        self.log.tag_configure("pi", foreground="#6cf")
-        self.log.tag_configure("info", foreground="#8d8")
+        # Log (kit LogView; `self.log` is the underlying read-only QPlainTextEdit)
+        self.log_frame = LogView(height=14, wrap=False, max_lines=self.LOG_MAX_LINES)
+        self.log = self.log_frame.text
+        main.addWidget(self.log_frame, 1)
 
-    def _combo(self, parent, row, label, key, values, width=20):
-        ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w")
-        ttk.Combobox(parent, textvariable=self.vars[key], values=values, width=width).grid(row=row, column=1, sticky="w")
+    def _combo(self, grid, row, label, key, values, width=20):
+        grid.addWidget(QLabel(label), row, 0)
+        grid.addLayout(self._hrow(self._combobox(key, values, width)), row, 1)
 
     def _refresh_visibility(self):
-        pad = {"padx": 8, "pady": 4}
-        for box in (self.video_box, self.lights_box, self.buttons, self.log_frame):
-            box.pack_forget()
-        if self.vars["video"].get():
-            self.video_box.pack(fill="x", **pad)
-        if self.vars["lights"].get():
-            self.lights_box.pack(fill="x", **pad)
-        self.buttons.pack(fill="x", padx=8, pady=8)
-        self.log_frame.pack(fill="both", expand=True, padx=8, pady=4)
-        self.preview_btn.configure(state="normal" if self.vars["video"].get() else "disabled")
+        self.video_box.setVisible(bool(self.vars["video"].get()))
+        self.lights_box.setVisible(bool(self.vars["lights"].get()))
+        self.preview_btn.setEnabled(bool(self.vars["video"].get()))
         self._update_hint()
 
     def _on_scenario(self):
@@ -242,14 +347,14 @@ class Launcher:
         self._refresh_visibility()
 
     def _pick_image(self):
-        path = filedialog.askopenfilename(title="Base image", filetypes=[
-            ("Images", "*.png *.jpg *.jpeg *.bmp *.webp *.tif *.tiff"), ("All files", "*.*")])
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Base image", "", "Images (*.png *.jpg *.jpeg *.bmp *.webp *.tif *.tiff);;All files (*)")
         if path:
             self.vars["video_image"].set(path)
             self.vars["video_source"].set("image")
 
     def _refresh_screens(self):
-        """List monitors (in a child process: keeps SDL out of the Tk process)."""
+        """List monitors (in a child process: keeps SDL out of the GUI process)."""
         choices = [SCREEN_OFF, SCREEN_WINDOW]
         try:
             out = subprocess.run(
@@ -262,12 +367,14 @@ class Launcher:
                 choices.append(f"Display {d['index'] + 1}: {d['name']} ({d['width']}x{d['height']}{primary})")
         except (OSError, ValueError, subprocess.TimeoutExpired):
             pass
-        self.screen_combo.configure(values=choices)
         current = self.vars["video_screen"].get()
+        self.screen_combo.clear()
+        self.screen_combo.addItems(choices)
         if current not in choices:
             # Keep the same display number if its name changed; else turn the screen output off
             number = current.split(":")[0]
-            self.vars["video_screen"].set(next((c for c in choices if c.split(":")[0] == number), SCREEN_OFF))
+            current = next((c for c in choices if c.split(":")[0] == number), SCREEN_OFF)
+        self.vars["video_screen"].set(current)
 
     def _screen_setting(self) -> str:
         """VIDEO_DISPLAY value for the chosen screen: "", "window" or the display number."""
@@ -280,20 +387,23 @@ class Launcher:
 
     def _pick_record_file(self):
         if DESTINATIONS[self.vars["video_destination"].get()] == "file":
-            path = filedialog.asksaveasfilename(title="Record to", defaultextension=".ts",
-                                                filetypes=[("MPEG-TS", "*.ts"), ("MP4", "*.mp4"), ("MKV", "*.mkv")])
+            path, _ = QFileDialog.getSaveFileName(self, "Record to", "", "MPEG-TS (*.ts);;MP4 (*.mp4);;MKV (*.mkv)")
             if path:
+                if not Path(path).suffix:
+                    path += ".ts"  # Tk defaultextension
                 self.vars["video_target"].set(path)
 
     def _update_hint(self):
         try:
             url = self._video_url()
         except ValueError as e:
-            self.video_hint.configure(text=str(e), foreground="#d33")
+            self.video_hint.setText(str(e))
+            _tone(self.video_hint, DANGER)
             return
         mode = DESTINATIONS[self.vars["video_destination"].get()]
         if mode == "none":
-            self.video_hint.configure(text="No network stream: choose a screen below", foreground="gray")
+            self.video_hint.setText("No network stream: choose a screen below")
+            _tone(self.video_hint, FG_DIM)
             return
         if mode == "srt":
             port = self.vars["video_target"].get().strip() or "9000"
@@ -302,7 +412,8 @@ class Launcher:
             text = f"Viewer reads: udp://@:{url.split(':')[-1].split('?')[0]}"
         else:
             text = f"→ {url}"
-        self.video_hint.configure(text=text, foreground="#2a6")
+        self.video_hint.setText(text)
+        _tone(self.video_hint, SUCCESS)
 
     # ------------------------------------------------------------------ settings → environment
 
@@ -376,7 +487,7 @@ class Launcher:
         try:
             env = self._environment()
         except ValueError as e:
-            messagebox.showwarning("Check the settings", str(e))
+            QMessageBox.warning(self, "Check the settings", str(e))
             return
         self._save_settings()
         self._clear_log()
@@ -386,15 +497,17 @@ class Launcher:
                 [sys.executable, str(ROOT / "pi_agent" / "led_agent.py"), "--simulate", "--bind", "127.0.0.1",
                  "--leds", self.vars["lights_count"].get()], "pi", dict(os.environ, PYTHONUNBUFFERED="1"))
         self.proc = self._spawn([sys.executable, str(ROOT / "main.py")], "app", env)
-        self.start_btn.configure(state="disabled")
-        self.stop_btn.configure(state="normal")
-        self.status.configure(text="Running", foreground="#2a6")
+        self.start_btn.setEnabled(False)
+        self.stop_btn.setEnabled(True)
+        self.status.setText("Running")
+        _tone(self.status, SUCCESS)
 
     def _spawn(self, cmd, tag, env):
         proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
                                 bufsize=1, creationflags=NO_WINDOW, **child_popen_kwargs())
         bind_to_this_process(proc)  # Closing/crashing the launcher never leaves the app running
+        # The reader thread only queues lines; _drain_log shows them on the GUI thread
         threading.Thread(target=self._read_output, args=(proc, tag), daemon=True).start()
         return proc
 
@@ -407,26 +520,27 @@ class Launcher:
         """Graceful stop: the stop file makes main.py shut down cleanly; kill after 8 s."""
         proc = self.proc
         if proc is not None and proc.poll() is None:
-            self.status.configure(text="Stopping…", foreground="#c80")
+            self.status.setText("Stopping…")
+            _tone(self.status, WARNING)
             Path(self.stop_file).touch()
-            self.root.after(8000, lambda: proc.poll() is None and proc.kill())
+            call_later(8000, lambda: proc.poll() is None and proc.kill())
         if self.agent is not None and self.agent.poll() is None:
-            self.root.after(1500, self.agent.terminate)  # Lets the blackout frame arrive first
+            call_later(1500, self.agent.terminate)  # Lets the blackout frame arrive first
 
     def preview(self):
         ffplay = shutil.which("ffplay")
         if not ffplay:
-            messagebox.showinfo("Preview", "ffplay (part of ffmpeg) was not found on PATH.")
+            QMessageBox.information(self, "Preview", "ffplay (part of ffmpeg) was not found on PATH.")
             return
         try:
             url = self._video_url()
         except ValueError as e:
-            messagebox.showwarning("Preview", str(e))
+            QMessageBox.warning(self, "Preview", str(e))
             return
         mode = DESTINATIONS[self.vars["video_destination"].get()]
         if mode == "none":
-            messagebox.showinfo("Preview", "There's no stream to preview. Choose 'Preview window' in "
-                                           "'Show on screen' to see the video directly.")
+            QMessageBox.information(self, "Preview", "There's no stream to preview. Choose 'Preview window' in "
+                                                     "'Show on screen' to see the video directly.")
             return
         if mode == "srt":
             url = url.replace("0.0.0.0", "127.0.0.1").replace("mode=listener", "mode=caller")
@@ -448,24 +562,33 @@ class Launcher:
                 self._append(f"[pi] {line}" if tag == "pi" else line, tag)
         except queue.Empty:
             pass
-        self.root.after(100, self._drain_log)
+        call_later(100, self._drain_log)
 
     def _append(self, line, tag):
-        style = "pi" if tag == "pi" else (
-            "error" if (" ERROR " in line or "Traceback" in line) else
-            "warning" if " WARNING " in line else
-            "info" if ("Receiving" in line or "Video:" in line or "Lights:" in line or "Stats:" in line) else "")
-        self.log.configure(state="normal")
-        self.log.insert("end", line + "\n", style)
-        if int(self.log.index("end-1c").split(".")[0]) > 3000:
-            self.log.delete("1.0", "500.0")
-        self.log.see("end")
-        self.log.configure(state="disabled")
+        if tag == "pi":
+            self._append_coloured(line, PI_LOG_COLOUR)
+            return
+        level = ("error" if (" ERROR " in line or "Traceback" in line) else
+                 "warning" if " WARNING " in line else
+                 "success" if ("Receiving" in line or "Video:" in line or "Lights:" in line or "Stats:" in line)
+                 else None)
+        self.log_frame.append(line, level)  # Oldest lines drop beyond LOG_MAX_LINES
+
+    def _append_coloured(self, line, colour):
+        """Log line in a colour the kit's LogView levels don't have (GUI thread only)."""
+        fmt = QTextCharFormat()
+        fmt.setForeground(QColor(colour))
+        document = self.log.document()
+        cursor = QTextCursor(document)
+        cursor.movePosition(QTextCursor.MoveOperation.End)
+        if not document.isEmpty():
+            cursor.insertBlock()
+        cursor.insertText(line, fmt)
+        bar = self.log.verticalScrollBar()
+        bar.setValue(bar.maximum())
 
     def _clear_log(self):
-        self.log.configure(state="normal")
-        self.log.delete("1.0", "end")
-        self.log.configure(state="disabled")
+        self.log_frame.clear()
 
     def _remove_stop_file(self):
         try:
@@ -480,17 +603,17 @@ class Launcher:
         if self.agent is not None and self.agent.poll() is None:
             self.agent.terminate()
         self.agent = None
-        self.start_btn.configure(state="normal")
-        self.stop_btn.configure(state="disabled")
-        self.status.configure(text=f"Stopped (exit {code})" if code else "Stopped", foreground="gray")
+        self.start_btn.setEnabled(True)
+        self.stop_btn.setEnabled(False)
+        self.status.setText(f"Stopped (exit {code})" if code else "Stopped")
+        _tone(self.status, FG_DIM)
 
     def _check_api(self):
-        """Probe /health in a thread; Tk widgets are only touched here, on the Tk thread."""
+        """Probe /health in a thread; widgets are only touched here, on the GUI thread."""
         result = getattr(self, "_api_ok", None)
         if result is not None:
-            self.api_status.configure(
-                text="●  analysis app reachable" if result else "●  analysis app not running",
-                foreground="#2a6" if result else "#d33")
+            self.api_status.setText("●  analysis app reachable" if result else "●  analysis app not running")
+            _tone(self.api_status, SUCCESS if result else DANGER)
         host, port = self.vars["api_host"].get(), self.vars["api_port"].get()
 
         def probe():
@@ -501,7 +624,7 @@ class Launcher:
                 self._api_ok = False
 
         threading.Thread(target=probe, daemon=True).start()
-        self.root.after(1500, self._check_api)
+        call_later(1500, self._check_api)
 
     # ------------------------------------------------------------------ persistence
 
@@ -517,11 +640,20 @@ class Launcher:
         except OSError:
             pass
 
-    def _on_close(self):
+    def closeEvent(self, event):  # noqa: N802 (Qt API)
+        if self._on_close():
+            event.accept()
+        else:
+            event.ignore()
+
+    def _on_close(self) -> bool:
+        """Save, stop the children and allow closing; False keeps the window open."""
         self._save_settings()
         if self.proc is not None and self.proc.poll() is None:
-            if not messagebox.askyesno("Quit", "The app is running. Stop it and quit?"):
-                return
+            answer = QMessageBox.question(self, "Quit", "The app is running. Stop it and quit?",
+                                          QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+            if answer != QMessageBox.StandardButton.Yes:
+                return False
             self.stop()
             try:
                 self.proc.wait(timeout=8)
@@ -530,17 +662,22 @@ class Launcher:
         if self.agent is not None and self.agent.poll() is None:
             self.agent.terminate()
         self._remove_stop_file()
-        self.root.destroy()
+        return True
+
+
+def _print_exception(exc_type, exc, tb):
+    """Print errors from button handlers and keep running (like Tk; PyQt would abort)."""
+    traceback.print_exception(exc_type, exc, tb)
 
 
 def main():
-    root = tk.Tk()
-    try:
-        ttk.Style().theme_use("vista" if sys.platform == "win32" else "clam")
-    except tk.TclError:
-        pass
-    Launcher(root)
-    root.mainloop()
+    sys.excepthook = _print_exception
+    app = QApplication(sys.argv)
+    apply_theme(app)
+    launcher = Launcher()
+    launcher.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)  # Freed while the QApplication exists
+    launcher.show()
+    sys.exit(app.exec())
 
 
 if __name__ == "__main__":

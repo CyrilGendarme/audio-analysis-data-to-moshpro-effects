@@ -1,7 +1,7 @@
 """Audio Analysis Data to MoshPro Effects - Python package.
 
 Public names are resolved lazily, so ``import src.types`` (or running the
-headless MIDI runtime) does not import tkinter and the GUI modules.
+headless MIDI runtime) does not import PyQt6 and the GUI modules.
 """
 
 import importlib

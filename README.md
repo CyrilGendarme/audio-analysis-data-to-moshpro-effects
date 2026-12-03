@@ -20,6 +20,21 @@ three outputs at once from the same features (energy, spectral bands, onsets, be
 
 ## Quick start (Windows)
 
+### Clone with the UI kit submodule
+
+The GUIs (launcher, Effects Config GUI, MIDI Helper, connection error dialog) use PyQt6 and the shared
+`qt_ui_kit` theme and widgets, which live in the `tkinter-ui-kit` submodule (`libs/tkinter-ui-kit`):
+
+    git clone --recurse-submodules <this repo>
+    # or, in an existing clone:
+    git submodule update --init
+
+Then install dependencies with `pip install -r requirements.txt` (installs PyQt6 and the kit with
+`-e ./libs/tkinter-ui-kit[qt]`). The GUI entry points also find the kit in `libs/tkinter-ui-kit`
+without the pip install (PyQt6 itself is still needed).
+
+### Steps
+
 1. **Install** Python 3.10+ and [loopMIDI](https://www.tobias-erichsen.de/software/loopmidi.html)
    (default install path), then:
    ```powershell
@@ -401,7 +416,8 @@ src/audio/                      WebSocketReceiver, AudioAnalysisStateMachine, To
 src/effects/                    available effects, MIDIMapper, envelope state manager
 src/midi/                       MIDIGenerator (glides, dedupe), port lookup
 src/config/                     ConfigLoader, MoshPro preset exporter, random progressive effects
-src/gui/                        Tk GUIs and their config-file editing helpers
+src/gui/                        PyQt6 GUIs and their config-file editing helpers
+libs/tkinter-ui-kit/            shared qt_ui_kit theme and widgets (git submodule, do not edit here)
 src/types/                      dataclasses: frames, mappings, envelopes, MIDI events
 visual_effects_configs/         effects configs (configA) + progressive.py
 tonality_configs/               key → colour palettes

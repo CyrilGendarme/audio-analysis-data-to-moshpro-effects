@@ -5,10 +5,30 @@ Provides user-friendly error messages and troubleshooting information.
 """
 
 import logging
-import tkinter as tk
-from tkinter import messagebox, ttk
+from typing import Optional
+
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import (QDialog, QGridLayout, QLabel, QMessageBox,
+                             QPushButton, QWidget)
+from qt_ui_kit import font, mono_label, title_label
+from qt_ui_kit.theme import FONT_BOLD, SPACE_MD, SPACE_XS
+
+from .qt_support import ensure_app
 
 logger = logging.getLogger(__name__)
+
+# Return values of the retry/cancel dialogs (same strings as Tk's messagebox.RETRY / CANCEL).
+RETRY = "retry"
+CANCEL = "cancel"
+
+
+def _ask_retry_cancel(parent: Optional[QWidget], title: str, message: str) -> str:
+    """Warning box with Retry / Cancel; returns RETRY or CANCEL."""
+    ensure_app()
+    box = QMessageBox(QMessageBox.Icon.Warning, title, message,
+                      QMessageBox.StandardButton.Retry | QMessageBox.StandardButton.Cancel, parent)
+    answer = box.exec()
+    return RETRY if answer == QMessageBox.StandardButton.Retry else CANCEL
 
 
 class ConnectionErrorDialog:
@@ -64,7 +84,7 @@ class ConnectionErrorDialog:
 
     @staticmethod
     def show_error(
-        parent: tk.Misc,
+        parent: Optional[QWidget],
         error: Exception,
         api_host: str = "127.0.0.1",
         api_port: int = 8768,
@@ -73,14 +93,14 @@ class ConnectionErrorDialog:
         Show a connection error dialog with troubleshooting information.
 
         Args:
-            parent: Parent window (tk.Tk or tk.Toplevel)
+            parent: Parent window, or None
             error: The exception that occurred
             api_host: API host address
             api_port: API port number
-        """
-        root = parent if isinstance(parent, tk.Tk) else tk.Tk()
-        root.withdraw()  # Hide the root window initially
 
+        Returns:
+            RETRY or CANCEL
+        """
         # Try to extract error code
         error_code = None
         error_str = str(error)
@@ -126,15 +146,7 @@ Troubleshooting Steps:
 Would you like to continue waiting or exit the application?"""
 
         # Show dialog
-        result = messagebox.showwarning(
-            title=msg_template["title"],
-            message=detailed_message,
-            icon=messagebox.WARNING,
-            type=messagebox.RETRYCANCEL,
-        )
-
-        root.destroy()
-        return result
+        return _ask_retry_cancel(parent, msg_template["title"], detailed_message)
 
 
 class StatusDialog:
@@ -142,7 +154,7 @@ class StatusDialog:
 
     @staticmethod
     def show_config(
-        parent: tk.Widget,
+        parent: Optional[QWidget],
         config: dict,
     ):
         """
@@ -153,40 +165,39 @@ class StatusDialog:
             config: Configuration dictionary with keys like
                    'effects_config', 'tonality_config', 'api_host', 'api_port', etc.
         """
-        root = tk.Tk()
-        root.title("Application Configuration")
-        root.geometry("500x400")
-        root.transient(parent if isinstance(parent, tk.Tk) else None)
-        root.grab_set()
+        ensure_app()
+        dialog = QDialog(parent)
+        dialog.setWindowTitle("Application Configuration")
+        dialog.resize(500, 400)
+        dialog.setModal(True)
 
-        # Main frame
-        main_frame = ttk.Frame(root, padding="10")
-        main_frame.grid(row=0, column=0, sticky="nsew")
+        grid = QGridLayout(dialog)
+        grid.setContentsMargins(SPACE_MD, SPACE_MD, SPACE_MD, SPACE_MD)
+        grid.setHorizontalSpacing(SPACE_MD)
+        grid.setVerticalSpacing(SPACE_XS)
 
         # Title
-        title_label = ttk.Label(
-            main_frame,
-            text="MoshPro Audio Analysis Configuration",
-            font=("Arial", 12, "bold"),
-        )
-        title_label.grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 10))
+        grid.addWidget(title_label("MoshPro Audio Analysis Configuration"), 0, 0, 1, 2)
+        grid.setRowMinimumHeight(1, SPACE_MD)
 
         # Configuration items
-        row = 1
+        row = 2
         for key, value in config.items():
-            key_label = ttk.Label(main_frame, text=f"{key}:", font=("Arial", 10, "bold"))
-            key_label.grid(row=row, column=0, sticky="w", padx=(10, 5))
-
-            value_label = ttk.Label(main_frame, text=str(value), font=("Courier", 10))
-            value_label.grid(row=row, column=1, sticky="w", padx=(5, 10))
-
+            key_label = QLabel(f"{key}:")
+            key_label.setFont(font(FONT_BOLD))
+            grid.addWidget(key_label, row, 0)
+            grid.addWidget(mono_label(str(value)), row, 1)
             row += 1
 
         # Close button
-        close_btn = ttk.Button(main_frame, text="Close", command=root.destroy)
-        close_btn.grid(row=row, column=0, columnspan=2, pady=(10, 0))
+        grid.setRowMinimumHeight(row, SPACE_MD)
+        close_btn = QPushButton("Close")
+        close_btn.clicked.connect(dialog.accept)
+        grid.addWidget(close_btn, row + 1, 0, 1, 2, Qt.AlignmentFlag.AlignHCenter)
+        grid.setRowStretch(row + 2, 1)
+        grid.setColumnStretch(1, 1)
 
-        root.mainloop()
+        dialog.exec()
 
 
 def show_error_popup(
@@ -209,20 +220,9 @@ def show_error_popup(
     Returns:
         "retry" or "cancel"
     """
-    root = tk.Tk()
-    root.withdraw()
-
     full_message = f"{error_message}"
     if details:
         full_message += f"\n\nDetails:\n{details}"
     full_message += f"\n\nAPI Address: {api_host}:{api_port}"
 
-    result = messagebox.showwarning(
-        title=error_type,
-        message=full_message,
-        type=messagebox.RETRYCANCEL,
-    )
-
-    root.destroy()
-
-    return "retry" if result == messagebox.RETRY else "cancel"
+    return _ask_retry_cancel(None, error_type, full_message)

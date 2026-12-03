@@ -59,7 +59,7 @@ class AudioToMIDIApp:
             midi_glide_ms: Longest CC glide (0 disables smoothing)
             midi_glide_ms_per_unit: Glide time per MIDI unit of change
             midi_glide_adaptive: Never glide longer than the CC's update interval
-            show_dialogs: Ask (Tk dialog) whether to keep retrying when the API is unreachable
+            show_dialogs: Ask (Qt dialog) whether to keep retrying when the API is unreachable
             midi_enabled: Send MIDI to MoshPro
             video_options: VideoOutput keyword arguments to enable the video stream (None = off)
             lights_options: LightsOutput keyword arguments (host, pixel_count...) to enable the LEDs
@@ -253,15 +253,12 @@ class AudioToMIDIApp:
         if not self.show_dialogs:
             return True
         try:
-            import tkinter as tk
-            from tkinter import messagebox
-
-            from src.gui.error_dialogs import ConnectionErrorDialog
+            from src.gui.error_dialogs import RETRY, ConnectionErrorDialog
 
             result = ConnectionErrorDialog.show_error(
-                parent=tk.Tk(), error=error, api_host=self.api_host, api_port=self.api_port
+                parent=None, error=error, api_host=self.api_host, api_port=self.api_port
             )
-            return result == messagebox.RETRY
+            return result == RETRY
         except Exception as dialog_error:
             logger.warning(f"Failed to show error dialog ({dialog_error}), retrying automatically")
             return True
